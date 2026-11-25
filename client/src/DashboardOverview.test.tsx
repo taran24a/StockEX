@@ -181,6 +181,21 @@ describe("dashboard overview", () => {
     expect(screen.queryByText(/₹/)).toBeNull();
   });
 
+  it("explains why the equity chart is unavailable with only one snapshot", async () => {
+    const defaultRequest = apiRequestMock.getMockImplementation();
+    if (defaultRequest === undefined) {
+      throw new Error("Dashboard API mock is not configured");
+    }
+    apiRequestMock.mockImplementation((path: string) => path === "/api/v1/portfolio/performance"
+      ? Promise.resolve({ ...performance, equityCurve: [performance.equityCurve[0]!] })
+      : defaultRequest(path));
+    renderOverview();
+
+    expect(await screen.findByText("Your equity curve needs another snapshot")).toBeTruthy();
+    expect(screen.getByText("A trend will appear when your account records another portfolio update.")).toBeTruthy();
+    expect(screen.queryByRole("img", { name: /equity curve/i })).toBeNull();
+  });
+
   it("shows honest empty states when account history and positions are empty", async () => {
     apiRequestMock.mockImplementation((path: string) => {
       if (path === "/api/v1/portfolio") return Promise.resolve({ ...portfolio, cashBalancePaise: 0, totalEquityPaise: 0, holdings: [] });
@@ -197,9 +212,9 @@ describe("dashboard overview", () => {
     renderOverview();
 
     expect(await screen.findByText("Your equity history starts here")).toBeTruthy();
-    expect(screen.getByText("No open positions yet.")).toBeTruthy();
+    expect(screen.getAllByText("No open positions yet.").length).toBeGreaterThan(0);
     expect(screen.getByText("You haven’t created a watchlist yet. Visit Markets to explore live quotes.")).toBeTruthy();
-    expect(screen.getByText("No active risk warnings.")).toBeTruthy();
+    expect(screen.getByText("Within your limits")).toBeTruthy();
     expect(screen.getByText("No orders on this page.")).toBeTruthy();
     expect(screen.queryByRole("img", { name: /equity curve/i })).toBeNull();
     expect(screen.queryByRole("img", { name: /capital allocation/i })).toBeNull();

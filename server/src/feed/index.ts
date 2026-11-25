@@ -1,9 +1,45 @@
 import { createServer } from "node:http";
 import { WebSocket, WebSocketServer } from "ws";
 import { HealthResponseSchema, QuotesResponseSchema } from "@tradewise/shared";
-import { advanceQuotes, initialQuotes } from "./market.js";
+import { loadEnvironment } from "../config/index.js";
+import { createDatabasePool } from "../db/pool.js";
+import { advanceQuotes } from "./market.js";
 
-let quotes = initialQuotes();
+const environment = loadEnvironment();
+const pool = createDatabasePool(environment);
+type InstrumentRow = { symbol: string; name: string; last_price: string | number };
+let quotes: ReturnType<typeof advanceQuotes> = [];
+let refreshingInstruments = false;
+
+async function refreshInstruments(): Promise<void> {
+  if (refreshingInstruments) return;
+  refreshingInstruments = true;
+  try {
+    const result = await pool.query<InstrumentRow>(
+      "SELECT symbol, name, last_price FROM instruments ORDER BY symbol"
+    );
+    const currentBySymbol = new Map(quotes.map((quote) => [quote.symbol, quote]));
+    const now = new Date().toISOString();
+    quotes = result.rows.map((instrument) => {
+      const current = currentBySymbol.get(instrument.symbol);
+      return current === undefined
+        ? {
+            symbol: instrument.symbol,
+            name: instrument.name,
+            pricePaise: Math.max(1, Math.round(Number(instrument.last_price))),
+            changePaise: 0,
+            updatedAt: now
+          }
+        : { ...current, name: instrument.name };
+    });
+  } catch (error) {
+    console.error("Could not refresh feed instruments from the database", error);
+  } finally {
+    refreshingInstruments = false;
+  }
+}
+
+void refreshInstruments();
 const server = createServer((request, response) => {
   const pathname = new URL(request.url ?? "/", "http://localhost").pathname;
   if (request.method === "GET" && pathname === "/health") {
@@ -48,6 +84,7 @@ const timer = setInterval(() => {
     }
   }
 }, 1_000);
+const instrumentTimer = setInterval(() => void refreshInstruments(), 5_000);
 
 const port = Number(process.env.FEED_PORT ?? 4000);
 if (!Number.isInteger(port) || port < 1 || port > 65535) {
@@ -60,11 +97,13 @@ server.listen(port, () => {
 
 function shutdown(): void {
   clearInterval(timer);
+  clearInterval(instrumentTimer);
   for (const socket of websocketServer.clients) {
     socket.close(1001, "Feed shutting down");
   }
   websocketServer.close();
   server.close();
+  void pool.end();
 }
 
 process.once("SIGINT", shutdown);

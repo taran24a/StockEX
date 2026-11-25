@@ -102,7 +102,7 @@ Authenticated endpoints require a bearer token in the `Authorization` header. Re
 
 Requests and responses use Zod schemas exported from `shared/`. Order execution is a pure TypeScript matching function; PostgreSQL transactions lock and update the wallet/position together with the order and trade records. Paise values remain safe integers in application code and are stored as `NUMERIC(20,0)` in PostgreSQL.
 
-The synthetic feed exposes `/prices`, `/quotes`, and WebSocket `/ws` at port 4000. API clients can subscribe to its validated updates at `/api/quotes/ws`. Fifteen fictional instruments are seeded across five sectors. No market prices are embedded in the React client.
+The synthetic feed exposes `/prices`, `/quotes`, and WebSocket `/ws` at port 4000. It reads its active instrument list and starting prices from PostgreSQL and refreshes the list every five seconds, so instruments added through the admin CSV import appear in the feed without a code change or restart. API clients can subscribe to validated updates at `/api/quotes/ws`. The seed command still provides fictional demo instruments and synthetic prices for local practice; no market prices are embedded in the React client.
 
 ## Architecture
 

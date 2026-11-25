@@ -37,8 +37,12 @@ services:
     environment:
       NODE_ENV: development
       FEED_PORT: 4000
+      DATABASE_URL: postgresql://${POSTGRES_USER:-tradewise}:${POSTGRES_PASSWORD:-tradewise}@postgres:5432/${POSTGRES_DB:-tradewise}
     ports:
       - "127.0.0.1:4000:4000"
+    depends_on:
+      postgres:
+        condition: service_healthy
     restart: unless-stopped
 
   api:
