@@ -15,9 +15,15 @@ import {
   type LandingPageContent
 } from "@tradewise/shared";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
+<<<<<<< HEAD
 import { useEffect, useRef, useState, type ChangeEvent, type DragEvent, type FormEvent, type ReactNode } from "react";
+=======
+import { useRef, useState, type ChangeEvent, type DragEvent, type FormEvent, type ReactNode } from "react";
+import { Link } from "react-router-dom";
+>>>>>>> 5712fe672eaa5d4b337259e52ebf92b9bcbaa2b7
 import { apiRequest } from "./api";
 import { useAuth } from "./auth";
+import { TradeWiseLogo } from "./components/TradeWiseLogo";
 import { formatPaise } from "./format";
 
 const pageSize = 20;
@@ -403,6 +409,10 @@ export function AdminPage() {
   }
   return (
     <main className="admin-workspace">
+      <nav aria-label="Admin navigation" className="admin-topbar">
+        <Link aria-label="TradeWise home" className="admin-brand" to="/"><TradeWiseLogo className="admin-logo" /><span>OPERATIONS</span></Link>
+        <Link className="admin-back-link" to="/app/dashboard">Back to workspace <span aria-hidden="true">↗</span></Link>
+      </nav>
       <header className="admin-page-heading">
         <p className="admin-eyebrow">Platform operations</p>
         <h1>Admin workspace</h1>
