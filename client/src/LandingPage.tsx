@@ -1,10 +1,11 @@
 import { useQuery } from "@tanstack/react-query";
-import { CandlesResponseSchema, QuotesResponseSchema } from "@tradewise/shared";
+import { CandlesResponseSchema, LandingPageContentSchema, QuotesResponseSchema } from "@tradewise/shared";
 import { Link } from "react-router-dom";
 import { apiRequest } from "./api";
 import { useAuth } from "./auth";
 import { LivePriceChart, type PricePoint } from "./LivePriceChart";
 import { formatPaise } from "./format";
+import { useMarketDataProvider } from "./hooks/useMarketDataProvider";
 
 const quoteQueryKey = ["landing", "quotes"];
 
@@ -32,6 +33,7 @@ function EmptyChartState({ symbol }: { symbol: string }) {
 }
 
 function QuoteTicker() {
+  const marketData = useMarketDataProvider();
   const query = useQuery({
     queryKey: quoteQueryKey,
     queryFn: () => apiRequest("/api/quotes", QuotesResponseSchema),
@@ -52,7 +54,9 @@ function QuoteTicker() {
           Live quotes are temporarily unavailable.
         </p>
       ) : quotes.length === 0 ? (
-        <p className="landing-ticker-state">No market quotes are available right now.</p>
+        <p className="landing-ticker-state">{marketData?.provider === "groww"
+          ? marketData.connectionError ?? "Groww has not returned live quotes yet. Check API access and try again."
+          : "No market quotes are available right now."}</p>
       ) : (
         <ul className="landing-ticker-list">
           {quotes.slice(0, 8).map((quote) => (
@@ -75,6 +79,8 @@ function QuoteTicker() {
 }
 
 function MarketPreview() {
+  const marketData = useMarketDataProvider();
+  const marketDataProvider = marketData?.provider;
   const quotesQuery = useQuery({
     queryKey: quoteQueryKey,
     queryFn: () => apiRequest("/api/quotes", QuotesResponseSchema),
@@ -103,13 +109,15 @@ function MarketPreview() {
   } else if (quotesQuery.isError || (symbol !== undefined && candlesQuery.isError)) {
     chartState = <p className="landing-chart-state landing-error" role="alert">Chart data could not be loaded. Try again in a moment.</p>;
   } else if (quote === undefined) {
-    chartState = <p className="landing-chart-state">A chart will appear when market quotes are available.</p>;
+    chartState = <p className="landing-chart-state">{marketDataProvider === "groww"
+      ? marketData?.connectionError ?? "Groww has not returned live quotes yet. Check API access and try again."
+      : "A chart will appear when market quotes are available."}</p>;
   } else if (candles.length === 0) {
     chartState = <EmptyChartState symbol={quote.symbol} />;
   } else {
     chartState = (
       <LivePriceChart
-        ariaLabel={`${quote.symbol} daily closing prices from real market candle data`}
+        ariaLabel={`${quote.symbol} daily closing prices from ${marketDataProvider === "groww" ? "Groww market history" : "synthetic practice history"}`}
         data={chartData}
       />
     );
@@ -129,7 +137,7 @@ function MarketPreview() {
             </>
           )}
         </div>
-        <span className="landing-market-live"><span aria-hidden="true" />LIVE FEED</span>
+        <span className="landing-market-live"><span aria-hidden="true" />{quote === undefined && marketDataProvider === "groww" ? "GROWW FEED UNAVAILABLE" : "LIVE FEED"}</span>
       </div>
       <div className="landing-market-price">
         {quote === undefined ? "—" : formatPaise(quote.pricePaise)}
@@ -144,61 +152,19 @@ function MarketPreview() {
       <div className="landing-chart" aria-live="polite">{chartState}</div>
       <div className="landing-chart-foot">
         <span>DAILY CLOSE · 48 SESSIONS</span>
-        <span>SIMULATED ENVIRONMENT</span>
+        <span>{marketDataProvider === "groww" ? "REAL MARKET DATA · PAPER TRADING" : marketDataProvider === "synthetic" ? "SIMULATED ENVIRONMENT" : "MARKET DATA FEED"}</span>
       </div>
     </aside>
   );
 }
 
-const features = [
-  {
-    number: "01",
-    title: "Explainable orders",
-    copy: "See the price, quantity, and estimated value before you place a simulated order."
-  },
-  {
-    number: "02",
-    title: "Risk guardian",
-    copy: "Checks can flag insufficient funds and other order constraints before execution."
-  },
-  {
-    number: "03",
-    title: "Trade replay",
-    copy: "Review simulated fills and the decisions around them, then learn from the outcome."
-  },
-  {
-    number: "04",
-    title: "Real-time updates",
-    copy: "Follow the app’s market feed as quotes change—without placing a real trade."
-  },
-  {
-    number: "05",
-    title: "Paper money only",
-    copy: "Practice in a virtual portfolio. No deposits, real orders, or investment advice."
-  }
-];
-
-const faqs = [
-  {
-    question: "Does TradeWise use real money?",
-    answer: "No. TradeWise is a paper-trading simulator. Orders and portfolio activity use virtual money only."
-  },
-  {
-    question: "Are quotes and simulated fills the same thing?",
-    answer: "No. Quotes come from the app’s market data feed. A simulated fill is a learning exercise inside TradeWise and is not sent to an exchange."
-  },
-  {
-    question: "Can I review a trade or a risk check?",
-    answer: "Yes. The workspace includes simulated order history and trade replay features so you can review what happened."
-  },
-  {
-    question: "Is TradeWise financial advice?",
-    answer: "No. TradeWise is an educational practice tool and does not provide financial advice or recommendations."
-  }
-];
-
 export function LandingPage() {
   const { user } = useAuth();
+  const content = useQuery({
+    queryKey: ["site-content", "landing"],
+    queryFn: () => apiRequest("/api/site-content/landing", LandingPageContentSchema),
+    staleTime: 60_000
+  });
   const dashboardPath = "/app/dashboard";
   const primaryPath = user === null ? "/register" : dashboardPath;
 
@@ -257,7 +223,9 @@ export function LandingPage() {
             <p>Get to know the moving parts of a trade in a space designed to make every step visible.</p>
           </div>
           <div className="landing-feature-list">
-            {features.map((feature) => (
+            {content.isPending ? <p role="status">Loading features…</p> :
+              content.error instanceof Error ? <p role="alert">Features are temporarily unavailable.</p> :
+                (content.data?.features ?? []).map((feature) => (
               <article className="landing-feature" key={feature.number}>
                 <span className="landing-feature-number">{feature.number}</span>
                 <h3>{feature.title}</h3>
@@ -276,9 +244,9 @@ export function LandingPage() {
               <p>Start with a market observation. Finish with a clearer picture of your decisions.</p>
             </div>
             <ol className="landing-steps">
-              <li><span className="landing-step-number">01</span><div><h3>Explore the market</h3><p>Choose an instrument and observe its changing quote.</p></div></li>
-              <li><span className="landing-step-number">02</span><div><h3>Place a practice order</h3><p>Set a quantity, review the details, and see how checks apply.</p></div></li>
-              <li><span className="landing-step-number">03</span><div><h3>Review what happened</h3><p>Revisit the simulated outcome and build your understanding.</p></div></li>
+              {(content.data?.steps ?? []).map((step) => (
+                <li key={step.number}><span className="landing-step-number">{step.number}</span><div><h3>{step.title}</h3><p>{step.copy}</p></div></li>
+              ))}
             </ol>
           </div>
         </section>
@@ -313,7 +281,9 @@ export function LandingPage() {
             <h2 id="faq-title">Questions, <span>answered.</span></h2>
           </div>
           <div className="landing-faq-list">
-            {faqs.map((faq) => (
+            {content.isPending ? <p role="status">Loading FAQs…</p> :
+              content.error instanceof Error ? <p role="alert">FAQs are temporarily unavailable.</p> :
+                (content.data?.faqs ?? []).map((faq) => (
               <details key={faq.question}>
                 <summary>{faq.question}<span aria-hidden="true">+</span></summary>
                 <p>{faq.answer}</p>

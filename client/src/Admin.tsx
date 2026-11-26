@@ -4,16 +4,18 @@ import {
   AdminUserSchema,
   AdminStatsResponseSchema,
   AdminUsersResponseSchema,
+  LandingPageContentSchema,
   ErrorResponseSchema,
   SimulationControlRequestSchema,
   SimulationControlsResponseSchema,
   type AdminAuditResponse,
   type AdminInstrumentImportResponse,
   type AdminUser,
-  type SimulationControlsResponse
+  type SimulationControlsResponse,
+  type LandingPageContent
 } from "@tradewise/shared";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { useRef, useState, type ChangeEvent, type DragEvent, type FormEvent, type ReactNode } from "react";
+import { useEffect, useRef, useState, type ChangeEvent, type DragEvent, type FormEvent, type ReactNode } from "react";
 import { apiRequest } from "./api";
 import { useAuth } from "./auth";
 import { formatPaise } from "./format";
@@ -187,7 +189,7 @@ function ImportPanel({ token }: { token: string }) {
   return (
     <section aria-labelledby="admin-import-heading" className="admin-section">
       <div className="admin-section-heading"><div><p className="admin-eyebrow">Market catalog</p><h2 id="admin-import-heading">Import instruments</h2></div></div>
-      <p className="admin-helper">CSV columns: symbol, name, sector, tick_size, last_price. Prices and tick sizes use paise.</p>
+      <p className="admin-helper">CSV columns: symbol, name, sector, tick_size, last_price, exchange, provider_symbol. For Groww, use NSE or BSE and the exchange trading symbol (for example, NSE / RELIANCE). Prices and tick sizes use paise.</p>
       <div
         className={`admin-dropzone ${isDragging ? "is-dragging" : ""}`}
         onDragEnter={(event) => { event.preventDefault(); setIsDragging(true); }}
@@ -340,6 +342,60 @@ function SimulationPanel({ token }: { token: string }) {
   );
 }
 
+function LandingContentPanel({ token }: { token: string }) {
+  const queryClient = useQueryClient();
+  const content = useQuery({
+    queryKey: ["admin", "site-content", "landing"],
+    queryFn: () => apiRequest("/api/admin/site-content/landing", LandingPageContentSchema, token)
+  });
+  const [draft, setDraft] = useState("");
+  const [validationMessage, setValidationMessage] = useState<string | null>(null);
+  useEffect(() => {
+    if (content.data !== undefined) setDraft(JSON.stringify(content.data, null, 2));
+  }, [content.data]);
+  const save = useMutation({
+    mutationFn: (value: LandingPageContent) => apiRequest(
+      "/api/admin/site-content/landing",
+      LandingPageContentSchema,
+      token,
+      { method: "PUT", body: JSON.stringify(value) }
+    ),
+    onSuccess: async (value) => {
+      queryClient.setQueryData(["admin", "site-content", "landing"], value);
+      await queryClient.invalidateQueries({ queryKey: ["site-content", "landing"] });
+      setValidationMessage(null);
+    }
+  });
+  function submit(event: FormEvent<HTMLFormElement>): void {
+    event.preventDefault();
+    try {
+      const value: unknown = JSON.parse(draft);
+      save.mutate(LandingPageContentSchema.parse(value));
+      setValidationMessage(null);
+    } catch (error) {
+      setValidationMessage(error instanceof Error ? error.message : "Enter valid landing page content.");
+    }
+  }
+
+  return (
+    <section aria-labelledby="admin-site-content-heading" className="admin-section">
+      <div className="admin-section-heading"><div><p className="admin-eyebrow">Website content</p><h2 id="admin-site-content-heading">Landing page content</h2></div></div>
+      <p className="admin-helper">Edit the feature list, how-it-works steps, and FAQs as JSON. Changes appear on the public landing page after saving.</p>
+      {content.isPending ? <AdminMessage>Loading landing page content…</AdminMessage> :
+        content.error instanceof Error ? <AdminMessage error>Landing page content could not be loaded: {content.error.message}</AdminMessage> : (
+          <form className="admin-content-form" onSubmit={submit}>
+            <label className="admin-helper" htmlFor="landing-content-json">Content JSON</label>
+            <textarea id="landing-content-json" onChange={(event) => setDraft(event.target.value)} rows={24} spellCheck={false} value={draft} />
+            {validationMessage !== null && <AdminMessage error>{validationMessage}</AdminMessage>}
+            {save.error instanceof Error && <AdminMessage error>Content could not be saved: {save.error.message}</AdminMessage>}
+            {save.isSuccess && <AdminMessage>Landing page content saved.</AdminMessage>}
+            <button className="admin-primary-button" disabled={save.isPending} type="submit">{save.isPending ? "Saving…" : "Save landing content"}</button>
+          </form>
+        )}
+    </section>
+  );
+}
+
 export function AdminPage() {
   const { token, user } = useAuth();
   if (token === null || user?.role !== "admin") {
@@ -356,6 +412,7 @@ export function AdminPage() {
       <SimulationPanel token={token} />
       <UsersPanel token={token} userId={user.id} />
       <ImportPanel token={token} />
+      <LandingContentPanel token={token} />
       <AuditPanel token={token} />
     </main>
   );

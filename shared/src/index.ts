@@ -9,6 +9,29 @@ export const HealthResponseSchema = z.object({
   status: z.literal("ok")
 });
 
+export const MarketDataProviderResponseSchema = z.object({
+  provider: z.enum(["synthetic", "groww"]),
+  tokenConfigured: z.boolean().optional(),
+  quoteCount: z.number().int().nonnegative().optional(),
+  lastQuoteAt: z.iso.datetime().nullable().optional(),
+  connectionError: z.string().nullable().optional()
+});
+
+export const MarketFeedHealthResponseSchema = z.object({
+  status: z.literal("ok"),
+  provider: z.enum(["synthetic", "groww"]),
+  tokenConfigured: z.boolean(),
+  quoteCount: z.number().int().nonnegative(),
+  lastQuoteAt: z.iso.datetime().nullable(),
+  connectionError: z.string().nullable()
+});
+
+export const LandingPageContentSchema = z.object({
+  features: z.array(z.object({ number: z.string().min(1).max(8), title: z.string().trim().min(1).max(100), copy: z.string().trim().min(1).max(400) })).max(12),
+  steps: z.array(z.object({ number: z.string().min(1).max(8), title: z.string().trim().min(1).max(100), copy: z.string().trim().min(1).max(400) })).max(12),
+  faqs: z.array(z.object({ question: z.string().trim().min(1).max(240), answer: z.string().trim().min(1).max(1000) })).max(30)
+});
+
 export const DatabaseHealthResponseSchema = z.object({
   status: z.enum(["ok", "error"]),
   database: z.string().min(1)
@@ -60,7 +83,9 @@ export const AdminInstrumentImportRowSchema = z.object({
   name: z.string().trim().min(1).max(120),
   sector: z.string().trim().min(1).max(80),
   tickSizePaise: z.coerce.number().int().positive().safe(),
-  lastPricePaise: z.coerce.number().int().positive().safe()
+  lastPricePaise: z.coerce.number().int().positive().safe(),
+  exchange: z.enum(["NSE", "BSE"]).default("NSE"),
+  providerSymbol: z.string().trim().regex(/^[A-Z0-9][A-Z0-9&._-]{0,31}$/).optional()
 });
 
 export const AdminInstrumentImportResponseSchema = z.object({
@@ -728,6 +753,8 @@ export const ErrorResponseSchema = z.object({
 });
 
 export type HealthResponse = z.infer<typeof HealthResponseSchema>;
+export type MarketDataProviderResponse = z.infer<typeof MarketDataProviderResponseSchema>;
+export type MarketFeedHealthResponse = z.infer<typeof MarketFeedHealthResponseSchema>;
 export type RegisterRequest = z.infer<typeof RegisterRequestSchema>;
 export type LoginRequest = z.infer<typeof LoginRequestSchema>;
 export type User = z.infer<typeof UserSchema>;
@@ -811,6 +838,7 @@ export type VirtualResetCooldownResponse = z.infer<typeof VirtualResetCooldownRe
 export type AvatarResponse = z.infer<typeof AvatarResponseSchema>;
 export type AvatarFileMetadata = z.infer<typeof AvatarFileMetadataSchema>;
 export type TradeQuery = z.infer<typeof TradeQuerySchema>;
+export type LandingPageContent = z.infer<typeof LandingPageContentSchema>;
 export type OrdersQuery = z.infer<typeof OrdersQuerySchema>;
 export type PaginatedOrdersResponse = z.infer<typeof PaginatedOrdersResponseSchema>;
 export type PaginationQuery = z.infer<typeof PaginationQuerySchema>;

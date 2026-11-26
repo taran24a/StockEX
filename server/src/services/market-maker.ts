@@ -9,6 +9,7 @@ import type { SimulationControls } from "./simulation-controls.js";
 
 const BOT_EMAIL = "liquidity-bot@tradewise.internal";
 const ORDER_QUANTITY = 100;
+const INVENTORY_TARGET = ORDER_QUANTITY * 100;
 
 interface InstrumentRow {
   id: string;
@@ -69,6 +70,14 @@ export function startMarketMaker(
           );
           const present = new Set(openOrders.rows.map((row) => row.side));
           const currentPrice = databaseInteger(instrument.last_price, "market-maker reference price");
+          await client.query(
+            `INSERT INTO positions
+               (user_id, symbol, quantity, average_cost_paise, account_id, instrument_id, avg_cost)
+             VALUES ($1, $2, $3, $4, $5, $6, $4)
+             ON CONFLICT (user_id, symbol) DO UPDATE
+             SET quantity = GREATEST(positions.quantity, EXCLUDED.quantity)`,
+            [bot.user_id, instrument.symbol, INVENTORY_TARGET, currentPrice, bot.id, instrument.id]
+          );
           const spread = Math.max(1, Math.floor(currentPrice / 1_000));
           const bid = Math.max(1, currentPrice - spread);
           const ask = currentPrice + spread;

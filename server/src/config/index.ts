@@ -10,6 +10,8 @@ export const EnvironmentSchema = z.object({
   NODE_ENV: z.enum(["development", "test", "production"]).default("development"),
   PORT: z.coerce.number().int().min(1).max(65535).default(3000),
   DATABASE_URL: z.string().url().default("postgres://tradewise:tradewise@localhost:5432/tradewise"),
+  MARKET_DATA_PROVIDER: z.enum(["synthetic", "groww"]).default("synthetic"),
+  GROWW_ACCESS_TOKEN: z.string().trim().default(""),
   JWT_SECRET: z.string().min(32).default("local-development-secret-change-before-deployment"),
   MOCK_FEED_URL: z.string().url().default("http://localhost:4000"),
   OLLAMA_BASE_URL: z.string().url().default("http://localhost:11434"),

@@ -17,7 +17,9 @@
     "migrate:down": "node --import tsx src/db/migrate.ts down",
     "seed": "node --import tsx src/db/seed.ts",
     "candles:generate": "node --import tsx src/db/generate-candles.ts",
+    "candles:backfill-synthetic": "node --import tsx src/db/backfill-synthetic-candles.ts",
     "candles:import": "node --import tsx src/db/import-candles.ts",
+    "instruments:sync-groww": "node --import tsx src/db/sync-groww-instruments.ts",
     "repl": "node --import tsx src/repl.ts",
     "demo:modules": "node src/demos/module-format-demo.mjs"
   },

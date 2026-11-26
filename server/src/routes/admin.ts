@@ -7,6 +7,7 @@ import {
   AdminAuditResponseSchema,
   AdminInstrumentImportResponseSchema,
   AdminInstrumentImportRowSchema,
+  LandingPageContentSchema,
   AdminRoleUpdateSchema,
   AdminStatsResponseSchema,
   AdminUserSchema,
@@ -48,6 +49,8 @@ interface AuditEventRow {
 
 const UserIdParamsSchema = z.object({ id: z.uuid() });
 const csvHeader = "symbol,name,sector,tick_size,last_price";
+const csvHeaderWithExchange = `${csvHeader},exchange`;
+const csvHeaderWithProvider = `${csvHeaderWithExchange},provider_symbol`;
 const csvContentTypes = new Set(["text/csv", "application/csv", "application/vnd.ms-excel"]);
 const virtualResetCooldownSettingKey = "virtual_account_reset_cooldown_hours";
 
@@ -91,16 +94,18 @@ function parseCsvRow(line: string): string[] {
 }
 
 function parseInstrumentRow(fields: string[], lineNumber: number): AdminInstrumentImportRow {
-  if (fields.length !== 5) {
-    throw new BadRequestError(`Instrument CSV line ${lineNumber} must contain exactly five columns`, "INVALID_CSV");
+  if (fields.length < 5 || fields.length > 7) {
+    throw new BadRequestError(`Instrument CSV line ${lineNumber} must contain five to seven columns`, "INVALID_CSV");
   }
-  const [symbol, name, sector, tickSizePaise, lastPricePaise] = fields;
+  const [symbol, name, sector, tickSizePaise, lastPricePaise, exchange = "NSE", providerSymbol] = fields;
   const parsed = AdminInstrumentImportRowSchema.safeParse({
     symbol,
     name,
     sector,
     tickSizePaise,
-    lastPricePaise
+    lastPricePaise,
+    exchange,
+    providerSymbol: providerSymbol?.trim() || symbol
   });
   if (!parsed.success) {
     throw new BadRequestError(
@@ -119,8 +124,8 @@ async function importInstruments(pool: Pool, buffer: Buffer): Promise<number> {
     for await (const line of lines) {
       lineNumber += 1;
       if (lineNumber === 1) {
-        if (line.trim() !== csvHeader) {
-          throw new BadRequestError(`Expected instrument CSV header: ${csvHeader}`, "INVALID_CSV");
+        if (line.trim() !== csvHeader && line.trim() !== csvHeaderWithExchange && line.trim() !== csvHeaderWithProvider) {
+          throw new BadRequestError(`Expected instrument CSV header: ${csvHeader}, ${csvHeaderWithExchange}, or ${csvHeaderWithProvider}`, "INVALID_CSV");
         }
         continue;
       }
@@ -129,15 +134,17 @@ async function importInstruments(pool: Pool, buffer: Buffer): Promise<number> {
       }
       const row = parseInstrumentRow(parseCsvRow(line), lineNumber);
       await client.query(
-        `INSERT INTO instruments (symbol, name, sector, tick_size, last_price)
-         VALUES ($1, $2, $3, $4, $5)
+        `INSERT INTO instruments (symbol, name, sector, tick_size, last_price, exchange, provider_symbol)
+         VALUES ($1, $2, $3, $4, $5, $6, $7)
          ON CONFLICT (symbol) DO UPDATE
          SET name = EXCLUDED.name,
              sector = EXCLUDED.sector,
              tick_size = EXCLUDED.tick_size,
              last_price = EXCLUDED.last_price,
+             exchange = EXCLUDED.exchange,
+             provider_symbol = EXCLUDED.provider_symbol,
              updated_at = now()`,
-        [row.symbol, row.name, row.sector, row.tickSizePaise, row.lastPricePaise]
+        [row.symbol, row.name, row.sector, row.tickSizePaise, row.lastPricePaise, row.exchange, row.providerSymbol ?? row.symbol]
       );
       imported += 1;
     }
@@ -158,6 +165,31 @@ export function createAdminRouter(pool: Pool, secret: string, simulationControls
       ticker: { available: false, running: false }
     }));
   });
+
+  router.get("/site-content/landing", ...requireAdmin, async (_request, response) => {
+    const result = await pool.query<{ value: unknown }>(
+      "SELECT value FROM system_settings WHERE key = 'landing_page_content'"
+    );
+    const content = result.rows[0]?.value;
+    if (content === undefined) throw new Error("Landing page content is missing");
+    response.json(LandingPageContentSchema.parse(content));
+  });
+
+  router.put(
+    "/site-content/landing",
+    ...requireAdmin,
+    validateBody(LandingPageContentSchema),
+    async (_request, response) => {
+      const content = validatedBody<unknown>(response);
+      const parsed = LandingPageContentSchema.parse(content);
+      await pool.query(
+        `UPDATE system_settings SET value = $1::jsonb, updated_at = now()
+         WHERE key = 'landing_page_content'`,
+        [JSON.stringify(parsed)]
+      );
+      response.json(LandingPageContentSchema.parse(parsed));
+    }
+  );
 
   router.patch(
     "/simulation-controls",

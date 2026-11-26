@@ -37,6 +37,8 @@ services:
     environment:
       NODE_ENV: development
       FEED_PORT: 4000
+      MARKET_DATA_PROVIDER: ${MARKET_DATA_PROVIDER:-synthetic}
+      GROWW_ACCESS_TOKEN: ${GROWW_ACCESS_TOKEN:-}
       DATABASE_URL: postgresql://${POSTGRES_USER:-tradewise}:${POSTGRES_PASSWORD:-tradewise}@postgres:5432/${POSTGRES_DB:-tradewise}
     ports:
       - "127.0.0.1:4000:4000"
@@ -55,6 +57,8 @@ services:
       DATABASE_URL: postgresql://${POSTGRES_USER:-tradewise}:${POSTGRES_PASSWORD:-tradewise}@postgres:5432/${POSTGRES_DB:-tradewise}
       JWT_SECRET: ${JWT_SECRET:-local-development-secret-change-before-deployment}
       MOCK_FEED_URL: http://feed:4000
+      MARKET_DATA_PROVIDER: ${MARKET_DATA_PROVIDER:-synthetic}
+      GROWW_ACCESS_TOKEN: ${GROWW_ACCESS_TOKEN:-}
       CLIENT_ORIGIN: http://localhost:5173
       GOOGLE_CLIENT_ID: ${GOOGLE_CLIENT_ID:-}
       MINIO_ENDPOINT: minio

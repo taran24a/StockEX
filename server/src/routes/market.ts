@@ -15,6 +15,7 @@ import type { Pool } from "pg";
 import { databaseInteger } from "../db/values.js";
 import { validateParams, validateQuery, validatedParams, validatedQuery } from "../http-validation.js";
 import { fetchMarketPrices } from "../market/feed-client.js";
+import { fetchGrowwCandles, type GrowwCandleInterval } from "../feed/groww-client.js";
 import { quoteCache } from "../market/quote-cache.js";
 import { ApiError } from "../services/errors.js";
 import { z } from "zod";
@@ -30,6 +31,9 @@ const intervalSql = {
   "4h": "4 hours",
   "1d": "1 day"
 } as const;
+const growwInterval: Record<keyof typeof intervalSql, GrowwCandleInterval> = {
+  "1m": "1minute", "5m": "5minute", "15m": "15minute", "1h": "1hour", "4h": "4hour", "1d": "1day"
+};
 
 interface InstrumentRow {
   id: string;
@@ -59,7 +63,12 @@ interface MarketDepthRow {
   order_count: string | number;
 }
 
-export function createMarketRouter(pool: Pool, feedUrl: string): Router {
+export function createMarketRouter(
+  pool: Pool,
+  feedUrl: string,
+  marketDataProvider: "synthetic" | "groww" = "synthetic",
+  growwAccessToken = ""
+): Router {
   const router = Router();
 
   router.get("/instruments", async (_request, response) => {
@@ -69,10 +78,15 @@ export function createMarketRouter(pool: Pool, feedUrl: string): Router {
       quoteCache.setMany(quotes);
     }
     const quotesBySymbol = new Map(quotes.map((quote) => [quote.symbol, quote]));
-    const result = await pool.query<InstrumentRow>(
-      `SELECT id, symbol, name, sector, tick_size, last_price, created_at, updated_at
-       FROM instruments ORDER BY symbol`
-    );
+    const result = marketDataProvider === "groww"
+      ? await pool.query<InstrumentRow>(
+          `SELECT id, symbol, name, sector, tick_size, last_price, created_at, updated_at
+           FROM instruments WHERE provider_symbol IS NOT NULL ORDER BY symbol`
+        )
+      : await pool.query<InstrumentRow>(
+          `SELECT id, symbol, name, sector, tick_size, last_price, created_at, updated_at
+           FROM instruments ORDER BY symbol`
+        );
     response.json(MarketInstrumentsResponseSchema.parse({
       instruments: result.rows.map((row) => ({
         instrument: InstrumentSchema.parse({
@@ -102,13 +116,42 @@ export function createMarketRouter(pool: Pool, feedUrl: string): Router {
   router.get("/:symbol/candles", validateParams(SymbolParamsSchema), validateQuery(CandlesQuerySchema), async (_request, response) => {
     const { symbol } = validatedParams<z.infer<typeof SymbolParamsSchema>>(response);
     const { interval, limit } = validatedQuery<CandlesQuery>(response);
-    const instrument = await pool.query<{ id: string }>(
-      "SELECT id FROM instruments WHERE symbol = $1",
-      [symbol]
-    );
-    const instrumentId = instrument.rows[0]?.id;
-    if (instrumentId === undefined) {
+    const instrument = marketDataProvider === "groww"
+      ? await pool.query<{ id: string; exchange: "NSE" | "BSE"; provider_symbol: string | null }>(
+          "SELECT id, exchange, provider_symbol FROM instruments WHERE symbol = $1",
+          [symbol]
+        )
+      : await pool.query<{ id: string; exchange: "NSE" | "BSE"; provider_symbol: string | null }>(
+          "SELECT id, 'NSE'::varchar AS exchange, NULL::varchar AS provider_symbol FROM instruments WHERE symbol = $1",
+          [symbol]
+        );
+    const instrumentRow = instrument.rows[0];
+    if (instrumentRow === undefined) {
       throw new ApiError(404, "INSTRUMENT_NOT_FOUND", `Instrument ${symbol} was not found`);
+    }
+    const instrumentId = instrumentRow.id;
+
+    if (marketDataProvider === "groww") {
+      if (instrumentRow.provider_symbol === null) {
+        throw new ApiError(404, "PROVIDER_SYMBOL_NOT_FOUND", `Instrument ${symbol} has no Groww trading symbol`);
+      }
+      if (growwAccessToken.length === 0) {
+        throw new ApiError(503, "MARKET_DATA_NOT_CONFIGURED", "Groww market data is not configured on the server");
+      }
+      try {
+        const rows = await fetchGrowwCandles(
+          instrumentRow.provider_symbol,
+          instrumentRow.exchange,
+          growwInterval[interval],
+          limit,
+          growwAccessToken
+        );
+        const candles = rows.map((row) => CandleSchema.parse({ instrumentId, ...row }));
+        response.json(CandlesResponseSchema.parse({ candles }));
+      } catch (error) {
+        throw new ApiError(502, "MARKET_HISTORY_ERROR", error instanceof Error ? error.message : "Groww history is unavailable");
+      }
+      return;
     }
 
     const result = await pool.query<CandleRow>(
