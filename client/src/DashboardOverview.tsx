@@ -15,7 +15,7 @@ import { useState, type ChangeEvent, type CSSProperties, type ReactNode } from "
 import { Link } from "react-router-dom";
 import { apiRequest } from "./api";
 import { useAuth } from "./auth";
-import { LivePriceChart, type PricePoint } from "./LivePriceChart";
+import { LivePriceChart, normalizePricePoints, type PricePoint } from "./LivePriceChart";
 import { formatPaise } from "./format";
 
 function ErrorState({ message }: { message: string }) {
@@ -494,10 +494,10 @@ export function DashboardOverview() {
     enabled: token !== null,
     refetchInterval: 30_000
   });
-  const curve: PricePoint[] = (performance.data?.equityCurve ?? []).map((point) => ({
+  const curve = normalizePricePoints((performance.data?.equityCurve ?? []).map((point) => ({
     time: Math.floor(Date.parse(point.timestamp) / 1_000) as PricePoint["time"],
     value: point.equityPaise
-  }));
+  })));
   const dayChange = performance.data?.dayChangePaise;
   const unrealized = performance.data?.unrealizedPnlPaise;
   const performanceError = performance.error instanceof Error ? performance.error : null;
