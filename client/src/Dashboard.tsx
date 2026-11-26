@@ -15,6 +15,7 @@ import { useAuth } from "./auth";
 import { AdminUsersPanel } from "./AdminUsersPanel";
 import { LivePriceChart, type PricePoint } from "./LivePriceChart";
 import { formatPaise } from "./format";
+import { useMarketDataProvider } from "./hooks/useMarketDataProvider";
 
 const HISTORY_PAGE_SIZE = 20;
 const HISTORY_LOOKAHEAD = HISTORY_PAGE_SIZE + 1;
@@ -109,6 +110,8 @@ function OrderForm({
   quote: Instrument | undefined;
   onOrderPlaced(): void;
 }) {
+  const marketData = useMarketDataProvider();
+  const marketDataProvider = marketData?.provider;
   const queryClient = useQueryClient();
   const [side, setSide] = useState<"buy" | "sell">("buy");
   const [quantity, setQuantity] = useState("1");
@@ -187,12 +190,14 @@ function OrderForm({
       >
         {mutation.isPending ? "Submitting…" : `${side === "buy" ? "Buy" : "Sell"} ${quote?.symbol ?? "shares"}`}
       </button>
-      <p className="text-xs leading-relaxed text-slate-500">Orders are simulated with virtual funds and are filled against the local synthetic quote feed.</p>
+      <p className="text-xs leading-relaxed text-slate-500">Orders use virtual funds and are simulated against {marketDataProvider === "groww" ? "Groww market prices" : marketDataProvider === "synthetic" ? "synthetic practice prices" : "the configured market feed"}.</p>
     </form>
   );
 }
 
 export function Dashboard({ showHeader = true }: { showHeader?: boolean }) {
+  const marketData = useMarketDataProvider();
+  const marketDataProvider = marketData?.provider;
   const { token, user, avatarUrl, uploadAvatar, signOut } = useAuth();
   const queryClient = useQueryClient();
   const [selectedSymbol, setSelectedSymbol] = useState<string | null>(null);
@@ -372,11 +377,14 @@ export function Dashboard({ showHeader = true }: { showHeader?: boolean }) {
               <div className="mb-3 flex items-center justify-between">
                 <div>
                   <h1 className="font-semibold text-white">Market watch</h1>
-                  <p className="mt-1 text-xs text-slate-500">Live synthetic prices from the local feed</p>
+                  <p className="mt-1 text-xs text-slate-500">{marketDataProvider === "groww" ? "Live Groww market prices" : marketDataProvider === "synthetic" ? "Live synthetic prices from the local feed" : "Live prices from the configured market feed"}</p>
                 </div>
                 {quotesQuery.isFetching && <span className="text-xs text-slate-500">Refreshing</span>}
               </div>
               {quotesQuery.isPending ? <p className="py-6 text-sm text-slate-500">Loading quotes…</p> : (
+                marketDataProvider === "groww" && quotes.length === 0 && marketData?.connectionError !== null
+                  ? <QueryError message={marketData?.connectionError ?? "Groww has not returned live quotes. Check API access and today's token."} />
+                  : quotes.length === 0 ? <p className="py-6 text-sm text-slate-500">No live quotes are available yet.</p> :
                 <QuoteTable quotes={quotes} selectedSymbol={selectedQuote?.symbol ?? null} onSelect={setSelectedSymbol} />
               )}
             </article>

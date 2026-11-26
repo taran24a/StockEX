@@ -26,6 +26,7 @@ import { Link, useNavigate, useParams } from "react-router-dom";
 import { ApiClientError, apiRequest } from "./api";
 import { useAuth } from "./auth";
 import { formatPaise } from "./format";
+import { useMarketDataProvider } from "./hooks/useMarketDataProvider";
 
 type MarketInstrument = MarketInstrumentResponse;
 type MarketQuote = Quote;
@@ -46,6 +47,8 @@ function instrumentRows(
 }
 
 export function MarketsPage() {
+  const marketData = useMarketDataProvider();
+  const marketDataProvider = marketData?.provider;
   const { token } = useAuth();
   const queryClient = useQueryClient();
   const navigate = useNavigate();
@@ -114,7 +117,7 @@ export function MarketsPage() {
     <div className="market-workspace">
       <header className="market-page-heading">
         <div>
-          <p className="workspace-eyebrow">Explore the synthetic exchange</p>
+          <p className="workspace-eyebrow">{marketDataProvider === "groww" ? "Explore NSE and BSE markets" : marketDataProvider === "synthetic" ? "Explore the synthetic exchange" : "Explore markets"}</p>
           <h2>Markets</h2>
           <p>Follow live prices and add instruments to your watchlist.</p>
         </div>
@@ -145,6 +148,7 @@ export function MarketsPage() {
         {instruments.isPending ? <QueryMessage>Loading instruments…</QueryMessage> :
           instruments.error instanceof Error ? <QueryMessage error>Instruments could not be loaded: {instruments.error.message}</QueryMessage> :
             quotes.error instanceof Error && liveQuotes.length === 0 ? <QueryMessage error>Live quotes are unavailable: {quotes.error.message}</QueryMessage> :
+              marketDataProvider === "groww" && liveQuotes.length === 0 && marketData?.connectionError !== null ? <QueryMessage error>{marketData?.connectionError ?? "Groww has not returned live quotes. Check API access and today's token."}</QueryMessage> :
               filteredRows.length === 0 ? <QueryMessage>No instruments match your search and sector filters.</QueryMessage> : (
                 <div className="market-table-scroll">
                   <table className="market-table">

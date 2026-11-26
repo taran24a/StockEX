@@ -1,7 +1,7 @@
 import express from "express";
 import { fileURLToPath } from "node:url";
 import cors from "cors";
-import { DatabaseHealthResponseSchema, HealthResponseSchema } from "@tradewise/shared";
+import { DatabaseHealthResponseSchema, HealthResponseSchema, LandingPageContentSchema, MarketDataProviderResponseSchema, MarketFeedHealthResponseSchema } from "@tradewise/shared";
 import rateLimit from "express-rate-limit";
 import helmet from "helmet";
 import swaggerUi from "swagger-ui-express";
@@ -34,6 +34,27 @@ export interface AppDependencies {
   objectStorage: MinioClient;
   simulationControls?: SimulationControls;
 }
+
+const defaultLandingPageContent = {
+  features: [
+    { number: "01", title: "Explainable orders", copy: "See the price, quantity, and estimated value before you place a simulated order." },
+    { number: "02", title: "Risk guardian", copy: "Checks can flag insufficient funds and other order constraints before execution." },
+    { number: "03", title: "Trade replay", copy: "Review simulated fills and the decisions around them, then learn from the outcome." },
+    { number: "04", title: "Real-time updates", copy: "Follow the app’s market feed as quotes change—without placing a real trade." },
+    { number: "05", title: "Paper money only", copy: "Practice in a virtual portfolio. No deposits, real orders, or investment advice." }
+  ],
+  steps: [
+    { number: "01", title: "Explore the market", copy: "Choose an instrument and observe its changing quote." },
+    { number: "02", title: "Place a practice order", copy: "Set a quantity, review the details, and see how checks apply." },
+    { number: "03", title: "Review what happened", copy: "Revisit the simulated outcome and build your understanding." }
+  ],
+  faqs: [
+    { question: "Does TradeWise use real money?", answer: "No. TradeWise is a paper-trading simulator. Orders and portfolio activity use virtual money only." },
+    { question: "Are quotes and simulated fills the same thing?", answer: "No. Quotes come from the app’s market data feed. A simulated fill is a learning exercise inside TradeWise and is not sent to an exchange." },
+    { question: "Can I review a trade or a risk check?", answer: "Yes. The workspace includes simulated order history and trade replay features so you can review what happened." },
+    { question: "Is TradeWise financial advice?", answer: "No. TradeWise is an educational practice tool and does not provide financial advice or recommendations." }
+  ]
+};
 
 export function createApp(dependencies?: AppDependencies): express.Express {
   const app = express();
@@ -120,6 +141,40 @@ export function createApp(dependencies?: AppDependencies): express.Express {
       }
       response.json(DatabaseHealthResponseSchema.parse({ status: "ok", database }));
     });
+    app.get("/api/market/data-source", async (_request, response) => {
+      let feedStatus: ReturnType<typeof MarketFeedHealthResponseSchema.parse> | undefined;
+      try {
+        const feedResponse = await fetch(`${environment.MOCK_FEED_URL.replace(/\/$/, "")}/health`, {
+          signal: AbortSignal.timeout(1_500)
+        });
+        if (feedResponse.ok) {
+          const parsed = MarketFeedHealthResponseSchema.safeParse(await feedResponse.json());
+          if (parsed.success) feedStatus = parsed.data;
+        }
+      } catch {
+        // The provider setting remains useful when the feed is temporarily unreachable.
+      }
+      response.json(MarketDataProviderResponseSchema.parse({
+        provider: environment.MARKET_DATA_PROVIDER,
+        tokenConfigured: environment.GROWW_ACCESS_TOKEN.length > 0,
+        quoteCount: feedStatus?.quoteCount ?? 0,
+        lastQuoteAt: feedStatus?.lastQuoteAt ?? null,
+        connectionError: feedStatus?.connectionError ?? null
+      }));
+    });
+    app.get("/api/site-content/landing", async (_request, response) => {
+      let content: unknown = defaultLandingPageContent;
+      try {
+        const result = await pool.query<{ value: unknown }>(
+          "SELECT value FROM system_settings WHERE key = 'landing_page_content'"
+        );
+        content = result.rows[0]?.value ?? defaultLandingPageContent;
+      } catch (error) {
+        const code = typeof error === "object" && error !== null && "code" in error ? String(error.code) : "";
+        if (code !== "42P01") throw error;
+      }
+      response.json(LandingPageContentSchema.parse(content));
+    });
     app.use(
       ["/api/v1/auth", "/api/auth"],
       rateLimit({
@@ -140,7 +195,12 @@ export function createApp(dependencies?: AppDependencies): express.Express {
     app.use("/api/league", createLeagueRouter(pool, environment.JWT_SECRET));
     app.use("/api/auth", authRouter);
     app.use("/api/admin", createAdminRouter(pool, environment.JWT_SECRET, dependencies.simulationControls));
-    app.use("/api/market", createMarketRouter(pool, environment.MOCK_FEED_URL));
+    app.use("/api/market", createMarketRouter(
+      pool,
+      environment.MOCK_FEED_URL,
+      environment.MARKET_DATA_PROVIDER,
+      environment.GROWW_ACCESS_TOKEN
+    ));
     app.use("/api/watchlists", createWatchlistsRouter(pool, environment.JWT_SECRET));
     app.use("/api/quotes", createQuotesRouter(environment.MOCK_FEED_URL));
     app.use("/api", createPortfolioRouter(pool, environment.JWT_SECRET, environment.MOCK_FEED_URL));

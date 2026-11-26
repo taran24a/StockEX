@@ -102,7 +102,9 @@ Authenticated endpoints require a bearer token in the `Authorization` header. Re
 
 Requests and responses use Zod schemas exported from `shared/`. Order execution is a pure TypeScript matching function; PostgreSQL transactions lock and update the wallet/position together with the order and trade records. Paise values remain safe integers in application code and are stored as `NUMERIC(20,0)` in PostgreSQL.
 
-The synthetic feed exposes `/prices`, `/quotes`, and WebSocket `/ws` at port 4000. API clients can subscribe to its validated updates at `/api/quotes/ws`. Fifteen fictional instruments are seeded across five sectors. No market prices are embedded in the React client.
+The feed exposes `/prices`, `/quotes`, and WebSocket `/ws` at port 4000. In synthetic mode, it reads its instrument list and starting prices from PostgreSQL and refreshes the list every five seconds. To use real NSE/BSE prices and history through Groww, set `MARKET_DATA_PROVIDER=groww` and `GROWW_ACCESS_TOKEN` in the root `.env`, apply migrations through 013, and run `npm run instruments:sync-groww --workspace @tradewise/server`. The sync downloads the current Groww instrument master and refreshes a curated selection of NSE/BSE equities, including names, exchanges, and tick sizes. Groww quotes update both the live feed and the instruments' stored prices. You can import additional instruments through Admin with CSV columns `symbol,name,sector,tick_size,last_price,exchange,provider_symbol`; use the provider's exact trading symbol. Prices and tick sizes use paise. Instruments without a provider symbol are omitted in Groww mode. Groww tokens expire daily, so renew the token through your provider account. API clients can subscribe to live updates at `/api/quotes/ws`. The seed command still provides fictional demo instruments for local synthetic practice; no market prices are embedded in the React client.
+
+Landing page features, steps, and FAQs are stored in PostgreSQL. Administrators can edit them in Admin → Landing page content. Apply migration 013 before loading the landing page.
 
 ## Architecture
 

@@ -13,6 +13,14 @@ export interface PricePoint {
   value: number;
 }
 
+export function normalizePricePoints(data: PricePoint[]): PricePoint[] {
+  const byTime = new Map<number, PricePoint>();
+  for (const point of [...data].sort((left, right) => left.time - right.time)) {
+    byTime.set(point.time, point);
+  }
+  return [...byTime.values()];
+}
+
 export function LivePriceChart({
   data,
   ariaLabel = "Live price chart"
@@ -66,7 +74,7 @@ export function LivePriceChart({
   }, []);
 
   useEffect(() => {
-    seriesRef.current?.setData(data);
+    seriesRef.current?.setData(normalizePricePoints(data));
     chartRef.current?.timeScale().fitContent();
   }, [data]);
 
