@@ -9,10 +9,14 @@ vi.mock("./api", () => ({ apiRequest: apiRequestMock }));
 vi.mock("./auth", () => ({
   useAuth: () => ({ token: "signed-in-token", user: { id: "8af8401d-00c7-49f0-aeae-914c82dbdd72", email: "learner@example.com", displayName: "Learner", role: "user" } })
 }));
-vi.mock("./LivePriceChart", () => ({
-  LivePriceChart: ({ data, ariaLabel }: { data: Array<{ value: number }>; ariaLabel: string }) =>
-    <div aria-label={ariaLabel} data-values={data.map((point) => point.value).join(",")} role="img" />
-}));
+vi.mock("./LivePriceChart", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("./LivePriceChart")>();
+  return {
+    ...actual,
+    LivePriceChart: ({ data, ariaLabel }: { data: Array<{ value: number }>; ariaLabel: string }) =>
+      <div aria-label={ariaLabel} data-values={data.map((point) => point.value).join(",")} role="img" />
+  };
+});
 
 const portfolio = {
   accountId: "8af8401d-00c7-49f0-aeae-914c82dbdd72",

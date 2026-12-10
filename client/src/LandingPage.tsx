@@ -1,9 +1,5 @@
 import { useQuery } from "@tanstack/react-query";
-<<<<<<< HEAD
-import { CandlesResponseSchema, LandingPageContentSchema, QuotesResponseSchema } from "@tradewise/shared";
-=======
-import { QuotesResponseSchema } from "@tradewise/shared";
->>>>>>> 5712fe672eaa5d4b337259e52ebf92b9bcbaa2b7
+import { LandingPageContentSchema, QuotesResponseSchema } from "@tradewise/shared";
 import { Link } from "react-router-dom";
 import { apiRequest } from "./api";
 import { useAuth } from "./auth";
@@ -67,7 +63,6 @@ function QuoteTicker() {
 }
 
 function MarketPreview() {
-<<<<<<< HEAD
   const marketData = useMarketDataProvider();
   const marketDataProvider = marketData?.provider;
   const quotesQuery = useQuery({
@@ -76,44 +71,7 @@ function MarketPreview() {
     refetchInterval: 10_000
   });
   const quote = quotesQuery.data?.quotes[0];
-  const symbol = quote?.symbol;
-  const candlesQuery = useQuery({
-    queryKey: ["landing", "candles", symbol],
-    queryFn: () => apiRequest(
-      `/api/market/${encodeURIComponent(symbol ?? "")}/candles?interval=1d&limit=48`,
-      CandlesResponseSchema
-    ),
-    enabled: symbol !== undefined,
-    staleTime: 60_000
-  });
-  const candles = candlesQuery.data?.candles ?? [];
-  const chartData: PricePoint[] = candles.map((candle) => ({
-    time: Math.floor(Date.parse(candle.ts) / 1000) as PricePoint["time"],
-    value: candle.closePaise
-  }));
 
-  let chartState;
-  if (quotesQuery.isPending || (symbol !== undefined && candlesQuery.isPending)) {
-    chartState = <p className="landing-chart-state" role="status">Connecting to the market feed…</p>;
-  } else if (quotesQuery.isError || (symbol !== undefined && candlesQuery.isError)) {
-    chartState = <p className="landing-chart-state landing-error" role="alert">Chart data could not be loaded. Try again in a moment.</p>;
-  } else if (quote === undefined) {
-    chartState = <p className="landing-chart-state">{marketDataProvider === "groww"
-      ? marketData?.connectionError ?? "Groww has not returned live quotes yet. Check API access and try again."
-      : "A chart will appear when market quotes are available."}</p>;
-  } else if (candles.length === 0) {
-    chartState = <EmptyChartState symbol={quote.symbol} />;
-  } else {
-    chartState = (
-      <LivePriceChart
-        ariaLabel={`${quote.symbol} daily closing prices from ${marketDataProvider === "groww" ? "Groww market history" : "synthetic practice history"}`}
-        data={chartData}
-      />
-    );
-  }
-
-=======
->>>>>>> 5712fe672eaa5d4b337259e52ebf92b9bcbaa2b7
   return (
     <aside aria-label="Illustrative workspace preview, not account data" className="landing-market-panel">
       <div className="landing-market-head">
@@ -122,11 +80,7 @@ function MarketPreview() {
           <h2 className="landing-market-name">Practice portfolio</h2>
           <p className="landing-market-company">Example view · not account data</p>
         </div>
-<<<<<<< HEAD
         <span className="landing-market-live"><span aria-hidden="true" />{quote === undefined && marketDataProvider === "groww" ? "GROWW FEED UNAVAILABLE" : "LIVE FEED"}</span>
-=======
-        <span className="landing-market-live"><span aria-hidden="true" />SAMPLE VIEW</span>
->>>>>>> 5712fe672eaa5d4b337259e52ebf92b9bcbaa2b7
       </div>
       <div className="landing-market-price">
         ₹1,24,680
@@ -146,13 +100,8 @@ function MarketPreview() {
         <div><span>Orders</span><strong>Practice only</strong></div>
       </div>
       <div className="landing-chart-foot">
-<<<<<<< HEAD
         <span>DAILY CLOSE · 48 SESSIONS</span>
         <span>{marketDataProvider === "groww" ? "REAL MARKET DATA · PAPER TRADING" : marketDataProvider === "synthetic" ? "SIMULATED ENVIRONMENT" : "MARKET DATA FEED"}</span>
-=======
-        <span>ILLUSTRATIVE DATA</span>
-        <span>NOT CONNECTED TO YOUR ACCOUNT</span>
->>>>>>> 5712fe672eaa5d4b337259e52ebf92b9bcbaa2b7
       </div>
     </aside>
   );

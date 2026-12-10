@@ -64,7 +64,7 @@ describe("admin routes", () => {
     expect(response.body).toEqual({ imported: 1 });
     expect(clientQuery).toHaveBeenCalledWith(
       expect.stringContaining("INSERT INTO instruments"),
-      ["NOVA", "Nova, Systems", "Technology", 5, 12500]
+      ["NOVA", "Nova, Systems", "Technology", 5, 12500, "NSE", "NOVA"]
     );
     expect(clientQuery).toHaveBeenCalledWith("COMMIT");
   });

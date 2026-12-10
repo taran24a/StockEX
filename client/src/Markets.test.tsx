@@ -57,11 +57,11 @@ const orderResponse = {
   accountId: portfolio.accountId,
   instrumentId: instrument.id,
   symbol: "ALFA",
-  side: "buy",
-  type: "market",
-  quantity: 1,
-  limitPricePaise: null,
-  filledQuantity: 1,
+  side: "sell",
+  type: "limit",
+  quantity: 2,
+  limitPricePaise: 12_500,
+  filledQuantity: 2,
   status: "filled",
   idempotencyKey: "test-key",
   createdAt: "2026-01-01T00:00:00.000Z",
@@ -133,7 +133,7 @@ describe("markets workspace", () => {
   it("submits idempotent limit orders and supports B/S shortcuts without intercepting form input", async () => {
     apiRequestMock.mockImplementation((path: string) => {
       if (path === "/api/v1/portfolio") return Promise.resolve(portfolio);
-      if (path === "/api/v1/orders") return Promise.resolve({ ...orderResponse, side: "sell", type: "limit", limitPricePaise: 12_500 });
+      if (path === "/api/v1/orders") return Promise.resolve({ order: { ...orderResponse, side: "sell", type: "limit", limitPricePaise: 12_500 }, fills: [] });
       return Promise.reject(new Error(`Unexpected API request: ${path}`));
     });
     vi.spyOn(window.crypto, "randomUUID").mockReturnValue("00000000-0000-4000-8000-000000000001");
@@ -169,7 +169,7 @@ describe("markets workspace", () => {
         })
       })
     ));
-    expect((await screen.findByRole("status")).textContent).toContain("Order filled · 1 ALFA share(s) · LIMIT");
+    expect((await screen.findByRole("status")).textContent).toContain("Order filled · 2 ALFA share(s) · LIMIT");
   });
 
   it("surfaces a human-readable risk rejection from the order API", async () => {

@@ -15,12 +15,8 @@ import {
   type LandingPageContent
 } from "@tradewise/shared";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-<<<<<<< HEAD
 import { useEffect, useRef, useState, type ChangeEvent, type DragEvent, type FormEvent, type ReactNode } from "react";
-=======
-import { useRef, useState, type ChangeEvent, type DragEvent, type FormEvent, type ReactNode } from "react";
 import { Link } from "react-router-dom";
->>>>>>> 5712fe672eaa5d4b337259e52ebf92b9bcbaa2b7
 import { apiRequest } from "./api";
 import { useAuth } from "./auth";
 import { TradeWiseLogo } from "./components/TradeWiseLogo";

@@ -1,5 +1,5 @@
 import type { ReactNode } from "react";
-import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { MemoryRouter } from "react-router-dom";
 import App, { queryClient } from "./App";
@@ -190,7 +190,8 @@ describe("public landing route", () => {
     renderAt();
 
     expect(await screen.findByText("Market feed is temporarily unavailable.", {}, { timeout: 3_000 })).toBeTruthy();
-    expect(screen.getAllByRole("alert")).toHaveLength(1);
+    const ticker = screen.getByRole("region", { name: "Application market feed" });
+    expect(within(ticker).getByRole("alert").textContent).toContain("Market feed is temporarily unavailable.");
     expect(screen.queryByText("ALFA")).toBeNull();
   });
 });
