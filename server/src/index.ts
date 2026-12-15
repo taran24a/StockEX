@@ -23,7 +23,7 @@ const server = createServer(app);
 const closeQuoteStream = attachQuoteStream(server, environment.MOCK_FEED_URL);
 const closeTradingWebSocket = attachTradingWebSocket(server, pool, environment.JWT_SECRET, environment.CLIENT_ORIGIN);
 let stopPriceTicker = (): void => undefined;
-let stopMarketMaker = (): void => undefined;
+let stopMarketMaker = async (): Promise<void> => undefined;
 let stopLeagueSnapshotJob = (): void => undefined;
 let stopRiskMonitorJob = (): void => undefined;
 let stopChallengeSnapshotJob = (): void => undefined;
@@ -40,6 +40,7 @@ try {
   });
 } catch (error) {
   logger.fatal({ err: error }, "TradeWise API startup dependency initialization failed");
+  await stopMarketMaker();
   await pool.end();
   process.exitCode = 1;
 }
@@ -56,7 +57,7 @@ function shutdown(signal: NodeJS.Signals): void {
   closeQuoteStream();
   closeTradingWebSocket();
   stopPriceTicker();
-  stopMarketMaker();
+  const marketMakerStopped = stopMarketMaker();
   stopLeagueSnapshotJob();
   stopRiskMonitorJob();
   stopChallengeSnapshotJob();
@@ -64,8 +65,8 @@ function shutdown(signal: NodeJS.Signals): void {
     if (error !== undefined) {
       logger.error({ err: error }, "HTTP server shutdown failed");
     }
-    void pool
-      .end()
+    void marketMakerStopped
+      .then(() => pool.end())
       .then(() => {
         if (error !== undefined) {
           process.exitCode = 1;

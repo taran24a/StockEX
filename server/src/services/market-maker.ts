@@ -37,10 +37,11 @@ export function startMarketMaker(
   pool: Pool,
   intervalMs = 5_000,
   simulationControls?: SimulationControls
-): () => void {
+): () => Promise<void> {
   let running = false;
   let stopped = false;
   let paused = false;
+  let activeTick: Promise<void> | undefined;
 
   const tick = async (): Promise<void> => {
     if (running || stopped || paused) {
@@ -228,15 +229,26 @@ export function startMarketMaker(
     }
   };
 
-  const timer = setInterval(() => void tick(), intervalMs);
+  const runTick = (): Promise<void> => {
+    if (activeTick !== undefined) {
+      return activeTick;
+    }
+    activeTick = tick().finally(() => {
+      activeTick = undefined;
+    });
+    return activeTick;
+  };
+
+  const timer = setInterval(() => void runTick(), intervalMs);
   const unregister = simulationControls?.register("marketMaker", (nextPaused) => {
     paused = nextPaused;
-    if (!paused) void tick();
+    if (!paused) void runTick();
   });
-  void tick();
-  return () => {
+  void runTick();
+  return async () => {
     stopped = true;
     clearInterval(timer);
     unregister?.();
+    await activeTick;
   };
 }

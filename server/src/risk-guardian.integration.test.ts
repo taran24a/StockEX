@@ -50,6 +50,7 @@ suite("risk guardian against PostgreSQL", () => {
   const price = 10_000;
   const traders: string[] = [];
   let issuer: Trader | undefined;
+  let testInstrumentCreated = false;
 
   // Traders are created the way registration does (user, wallet-synced account, opening deposit) to avoid
   // the registration rate limit; every order and risk call then goes through the real API.
@@ -108,11 +109,13 @@ suite("risk guardian against PostgreSQL", () => {
   }
 
   beforeAll(async () => {
-    await pool.query(
+    const instrument = await pool.query(
       `INSERT INTO instruments (symbol, name, sector, tick_size, last_price, exchange, provider_symbol)
        VALUES ($1, 'Risk Test Instrument', 'Risk Testing', 1, $2, 'NSE', $1)`,
       [symbol, price]
     );
+    testInstrumentCreated = instrument.rowCount === 1;
+    if (!testInstrumentCreated) throw new Error("Risk test instrument fixture was not created");
     issuer = await trader();
     await setRules(issuer, {});
     await pool.query(
@@ -125,11 +128,24 @@ suite("risk guardian against PostgreSQL", () => {
   });
 
   afterAll(async () => {
-    if (traders.length > 0) {
-      await pool.query("DELETE FROM users WHERE id = ANY($1::uuid[])", [traders]);
+    try {
+      if (testInstrumentCreated && traders.length > 0) {
+        await pool.query(
+          `DELETE FROM positions
+           WHERE instrument_id = (SELECT id FROM instruments WHERE symbol = $1)
+             AND user_id = ANY($2::uuid[])`,
+          [symbol, traders]
+        );
+      }
+      if (traders.length > 0) {
+        await pool.query("DELETE FROM users WHERE id = ANY($1::uuid[])", [traders]);
+      }
+      if (testInstrumentCreated) {
+        await pool.query("DELETE FROM instruments WHERE symbol = $1", [symbol]);
+      }
+    } finally {
+      await pool.end();
     }
-    await pool.query("DELETE FROM instruments WHERE symbol = $1", [symbol]);
-    await pool.end();
   });
 
   it("reports guardian figures that match the account's persisted cash, holdings and reservations", async () => {

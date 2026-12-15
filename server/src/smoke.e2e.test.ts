@@ -42,11 +42,14 @@ smokeSuite("API trade-flow smoke test", () => {
   let originalInstrumentPrice: string | undefined;
 
   afterAll(async () => {
-    stopMarketMaker?.();
-    if (originalInstrumentPrice !== undefined) {
-      await pool.query("UPDATE instruments SET last_price = $1 WHERE symbol = 'ALFA'", [originalInstrumentPrice]);
+    try {
+      await stopMarketMaker?.();
+      if (originalInstrumentPrice !== undefined) {
+        await pool.query("UPDATE instruments SET last_price = $1 WHERE symbol = 'ALFA'", [originalInstrumentPrice]);
+      }
+    } finally {
+      await pool.end();
     }
-    await pool.end();
   });
 
   it("registers, logs in, partially fills, cancels, rejects on risk, and verifies replay", async () => {
@@ -151,7 +154,7 @@ smokeSuite("API trade-flow smoke test", () => {
         "RISK_CHECK_PASSED",
         "ORDER_ACCEPTED",
         "ORDER_MATCHED",
-        "ORDER_FILLED",
+        "ORDER_PARTIALLY_FILLED",
         "ORDER_FILL_DETAIL",
         "ORDER_OPEN",
         "ORDER_CANCELLED"

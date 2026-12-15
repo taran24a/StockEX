@@ -153,22 +153,33 @@ suite("matching engine against PostgreSQL", () => {
   });
 
   afterAll(async () => {
-    if (traders.length > 0) {
-      // Domain events have no foreign key to orders, so remove only events belonging to this run's
-      // freshly created traders before their cascaded order rows are deleted.
-      await pool.query(
-        `DELETE FROM domain_events AS event
-         USING orders AS order_row
-         WHERE event.aggregate_type = 'order' AND event.aggregate_id = order_row.id
-           AND order_row.user_id = ANY($1::uuid[])`,
-        [traders]
-      );
-      await pool.query("DELETE FROM users WHERE id = ANY($1::uuid[])", [traders]);
+    try {
+      if (testInstrumentCreated && traders.length > 0) {
+        await pool.query(
+          `DELETE FROM positions
+           WHERE instrument_id = (SELECT id FROM instruments WHERE symbol = $1)
+             AND user_id = ANY($2::uuid[])`,
+          [symbol, traders]
+        );
+      }
+      if (traders.length > 0) {
+        // Domain events have no foreign key to orders, so remove only events belonging to this run's
+        // freshly created traders before their cascaded order rows are deleted.
+        await pool.query(
+          `DELETE FROM domain_events AS event
+           USING orders AS order_row
+           WHERE event.aggregate_type = 'order' AND event.aggregate_id = order_row.id
+             AND order_row.user_id = ANY($1::uuid[])`,
+          [traders]
+        );
+        await pool.query("DELETE FROM users WHERE id = ANY($1::uuid[])", [traders]);
+      }
+      if (testInstrumentCreated) {
+        await pool.query("DELETE FROM instruments WHERE symbol = $1", [symbol]);
+      }
+    } finally {
+      await pool.end();
     }
-    if (testInstrumentCreated) {
-      await pool.query("DELETE FROM instruments WHERE symbol = $1", [symbol]);
-    }
-    await pool.end();
   });
 
   it("fills by best price then arrival time and records maker prices", async () => {
