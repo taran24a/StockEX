@@ -4,6 +4,7 @@ import { pipeline } from "node:stream/promises";
 import {
   AccountPortfolioResponseSchema,
   LedgerEntrySchema,
+  PortfolioAnalyticsResponseSchema,
   PortfolioVerifyResponseSchema,
   PaginatedLedgerResponseSchema,
   PortfolioPerformanceResponseSchema,
@@ -24,6 +25,7 @@ import {
 import {
   rebuildPortfolioFromLedger
 } from "../services/portfolio-replay.js";
+import { calculatePortfolioAnalytics } from "../services/portfolio-analytics.js";
 import type {
   ReplayFill,
   ReplayLedgerEntry
@@ -91,6 +93,21 @@ interface TradeStatementRow {
   quantity: string | number;
   price: string | number;
   fee: string | number;
+}
+
+interface AnalyticsAggregateRow {
+  realized_pnl_paise: string | number;
+  closed_trade_count: string | number;
+  winning_trade_count: string | number;
+  losing_trade_count: string | number;
+  breakeven_trade_count: string | number;
+}
+
+interface AnalyticsTradeRow {
+  symbol: string;
+  quantity: string | number;
+  realized_pnl_paise: string | number;
+  executed_at: Date;
 }
 
 const statementBatchSize = 500;
@@ -282,6 +299,76 @@ export function createV1PortfolioRouter(pool: Pool, secret: string): Router {
       }))
     );
     response.json(PortfolioPerformanceResponseSchema.parse(performance));
+  });
+
+  router.get("/portfolio/analytics", requireAuth, async (request, response) => {
+    const account = await loadAccount(pool, request.auth!.id);
+    const [holdingRows, aggregateResult, extremesResult] = await Promise.all([
+      loadHoldings(pool, account.id),
+      pool.query<AnalyticsAggregateRow>(
+        `SELECT COALESCE(SUM(realized_pnl_paise), 0) AS realized_pnl_paise,
+                COUNT(*) AS closed_trade_count,
+                COUNT(*) FILTER (WHERE realized_pnl_paise > 0) AS winning_trade_count,
+                COUNT(*) FILTER (WHERE realized_pnl_paise < 0) AS losing_trade_count,
+                COUNT(*) FILTER (WHERE realized_pnl_paise = 0) AS breakeven_trade_count
+         FROM ledger_entries
+         WHERE account_id = $1 AND entry_type = 'trade_credit' AND fill_id IS NOT NULL`,
+        [account.id]
+      ),
+      pool.query<AnalyticsTradeRow & { kind: "best" | "worst" }>(
+        `WITH closed_trades AS (
+           SELECT instrument.symbol, fill.quantity, entry.realized_pnl_paise,
+                  fill.executed_at, fill.id AS fill_id
+           FROM ledger_entries AS entry
+           JOIN fills AS fill ON fill.id = entry.fill_id
+           JOIN orders AS seller_order
+             ON seller_order.account_id = entry.account_id
+            AND (seller_order.id = fill.order_id OR seller_order.id = fill.counter_order_id)
+           JOIN instruments AS instrument ON instrument.id = seller_order.instrument_id
+           WHERE entry.account_id = $1 AND entry.entry_type = 'trade_credit' AND entry.fill_id IS NOT NULL
+         )
+         SELECT * FROM (
+           SELECT 'best' AS kind, symbol, quantity, realized_pnl_paise, executed_at
+           FROM closed_trades
+           ORDER BY realized_pnl_paise DESC, executed_at ASC, fill_id ASC
+           LIMIT 1
+         ) AS best
+         UNION ALL
+         SELECT * FROM (
+           SELECT 'worst' AS kind, symbol, quantity, realized_pnl_paise, executed_at
+           FROM closed_trades
+           ORDER BY realized_pnl_paise ASC, executed_at ASC, fill_id ASC
+           LIMIT 1
+         ) AS worst`,
+        [account.id]
+      )
+    ]);
+    const aggregate = aggregateResult.rows[0];
+    if (aggregate === undefined) {
+      throw new Error("Portfolio analytics could not be calculated");
+    }
+    const realizedPnlPaise = databaseInteger(aggregate.realized_pnl_paise, "realized P&L");
+    const performance = calculatePortfolioPerformance(
+      [realizedPnlPaise],
+      holdingRows.map(mapHolding),
+      []
+    );
+    const bestWorst = new Map(extremesResult.rows.map((row) => [row.kind, {
+      symbol: row.symbol,
+      quantity: databaseInteger(row.quantity, "closed trade quantity"),
+      realizedPnlPaise: databaseInteger(row.realized_pnl_paise, "closed trade realized P&L"),
+      executedAt: row.executed_at.toISOString()
+    }]));
+    response.json(PortfolioAnalyticsResponseSchema.parse(calculatePortfolioAnalytics({
+      realizedPnlPaise: performance.realizedPnlPaise,
+      unrealizedPnlPaise: performance.unrealizedPnlPaise,
+      closedTradeCount: databaseInteger(aggregate.closed_trade_count, "closed trade count"),
+      winningTradeCount: databaseInteger(aggregate.winning_trade_count, "winning trade count"),
+      losingTradeCount: databaseInteger(aggregate.losing_trade_count, "losing trade count"),
+      breakevenTradeCount: databaseInteger(aggregate.breakeven_trade_count, "breakeven trade count"),
+      bestTrade: bestWorst.get("best") ?? null,
+      worstTrade: bestWorst.get("worst") ?? null
+    })));
   });
 
   router.get("/ledger", requireAuth, validateQuery(TradeQuerySchema), async (request, response) => {

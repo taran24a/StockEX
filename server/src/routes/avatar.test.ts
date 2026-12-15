@@ -36,4 +36,21 @@ describe("avatar route", () => {
     expect(putObject).not.toHaveBeenCalled();
     expect(query).not.toHaveBeenCalled();
   });
+
+  it("rejects an image MIME type when the content signature does not match", async () => {
+    const token = jwt.sign({ role: "user" }, secret, { subject: userId, expiresIn: "1h" });
+    const query = vi.fn();
+    const putObject = vi.fn();
+    const pool = { query, connect: vi.fn() } as unknown as Pool;
+    const storage = { putObject } as unknown as MinioClient;
+    const response = await request(avatarApp(pool, storage))
+      .post("/api/v1/users/me/avatar")
+      .set("Authorization", `Bearer ${token}`)
+      .attach("avatar", Buffer.from("not an actual image"), { filename: "avatar.png", contentType: "image/png" });
+
+    expect(response.status).toBe(415);
+    expect(response.body.error.code).toBe("INVALID_IMAGE_CONTENT");
+    expect(putObject).not.toHaveBeenCalled();
+    expect(query).not.toHaveBeenCalled();
+  });
 });

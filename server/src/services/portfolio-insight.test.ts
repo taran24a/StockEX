@@ -3,7 +3,9 @@ import { describe, expect, it, vi } from "vitest";
 import {
   calculatePortfolioInsight,
   deterministicPortfolioExplanation,
-  numericOnlyInsightInput
+  numericOnlyInsightInput,
+  deterministicOrderRejectionExplanation,
+  numericOrderRejectionInput
 } from "./portfolio-insight.js";
 
 function portfolioPool(): Pool {
@@ -63,5 +65,25 @@ describe("portfolio insight", () => {
     expect(fallback.explanation).toContain("12.00%");
     expect(fallback.explanation).toContain("not trading advice");
     expect(fallback.highlights).toHaveLength(4);
+  });
+
+  it("explains a recorded order rejection and passes only recorded metrics and risk facts to the model", async () => {
+    const metrics = await calculatePortfolioInsight(portfolioPool(), "user-1");
+    const rejection = {
+      rule: "MAX_SINGLE_STOCK_CONCENTRATION" as const,
+      reason: "Projected exposure would exceed the configured concentration limit.",
+      orderNotionalPaise: 15_000_000,
+      totalEquityPaise: 112_000_000,
+      rules: { maxSingleStockConcentrationPct: 45 }
+    };
+    const explanation = deterministicOrderRejectionExplanation({
+      symbol: "NOVA", side: "buy", quantity: 1, rejection, metrics
+    });
+    expect(explanation.explanation).toContain("rejected by the recorded single-stock concentration check");
+    expect(explanation.explanation).toContain(rejection.reason);
+    expect(explanation.highlights.some((highlight) => highlight.startsWith("Recorded order notional:"))).toBe(true);
+    const modelInput = numericOrderRejectionInput(rejection, metrics);
+    expect(modelInput).toMatchObject({ rejection: { ruleCode: rejection.rule, orderNotionalPaise: 15_000_000 } });
+    expect(JSON.stringify(modelInput)).not.toContain("NOVA");
   });
 });

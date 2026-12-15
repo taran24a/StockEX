@@ -18,7 +18,8 @@ import { validatedBody, validateBody } from "../http-validation.js";
 import { authenticate } from "../middleware/authenticate.js";
 import { withTransaction } from "../db/transaction.js";
 import { createAvatarRouter } from "./avatar.js";
-import { randomBytes } from "node:crypto";
+import { createHash, randomBytes, timingSafeEqual } from "node:crypto";
+import { createGoogleAuthorizationUrl, createGoogleFlowState, createGoogleOAuthClient, openGoogleFlowState, sealGoogleFlowState } from "../services/google-oauth.js";
 
 interface UserRow {
   id: string;
@@ -54,7 +55,65 @@ function authResponse(user: UserRow, secret: string): unknown {
   });
 }
 
-export function createAuthRouter(pool: Pool, environment: Environment, objectStorage: MinioClient): Router {
+async function createRegisteredUser(
+  pool: Pool,
+  user: { email: string; displayName: string; passwordHash: string; googleSub?: string }
+): Promise<UserRow> {
+  return withTransaction(pool, async (client) => {
+    const inserted = await client.query<UserRow>(
+      user.googleSub === undefined
+        ? `INSERT INTO users (email, display_name, password_hash) VALUES ($1, $2, $3)
+           RETURNING id, email, display_name, role`
+        : `INSERT INTO users (email, display_name, password_hash, google_sub) VALUES ($1, $2, $3, $4)
+           RETURNING id, email, display_name, role`,
+      user.googleSub === undefined
+        ? [user.email, user.displayName, user.passwordHash]
+        : [user.email, user.displayName, user.passwordHash, user.googleSub]
+    );
+    const createdUser = inserted.rows[0];
+    if (createdUser === undefined) throw new Error("User insert returned no row");
+    await client.query("INSERT INTO wallets (user_id, balance_paise) VALUES ($1, $2)", [createdUser.id, 100_000_000]);
+    await client.query(
+      `INSERT INTO ledger_entries (account_id, entry_type, amount, balance_after)
+       SELECT account.id, 'deposit', account.cash_balance, account.cash_balance
+       FROM accounts AS account WHERE account.user_id = $1`,
+      [createdUser.id]
+    );
+    return createdUser;
+  });
+}
+
+const googleStateCookie = "tradewise.google-oauth-state";
+const googleHandoffLifetimeMs = 5 * 60_000;
+
+function readCookie(request: import("express").Request, name: string): string | null {
+  const cookieHeader = request.headers.cookie;
+  if (cookieHeader === undefined) return null;
+  for (const part of cookieHeader.split(";")) {
+    const separator = part.indexOf("=");
+    if (separator < 0 || part.slice(0, separator).trim() !== name) continue;
+    try { return decodeURIComponent(part.slice(separator + 1).trim()); } catch { return null; }
+  }
+  return null;
+}
+
+function googleCookieOptions(secure: boolean): string {
+  return `Path=/api/auth/google; HttpOnly; SameSite=Lax; Max-Age=600${secure ? "; Secure" : ""}`;
+}
+
+function googleCallbackUrl(environment: Environment, error?: string, handoff?: string): string {
+  const url = new URL("/auth/google/callback", environment.CLIENT_ORIGIN);
+  if (error !== undefined) url.hash = new URLSearchParams({ error }).toString();
+  if (handoff !== undefined) url.hash = new URLSearchParams({ handoff }).toString();
+  return url.toString();
+}
+
+export function createAuthRouter(
+  pool: Pool,
+  environment: Environment,
+  objectStorage: MinioClient,
+  googleClientFactory: typeof createGoogleOAuthClient = createGoogleOAuthClient
+): Router {
   const router = Router();
   const requireAuth = authenticate(environment.JWT_SECRET);
   router.use(createAvatarRouter(pool, environment, objectStorage, false));
@@ -75,29 +134,8 @@ export function createAuthRouter(pool: Pool, environment: Environment, objectSto
     // SYLLABUS: bcrypt
     const passwordHash = await bcrypt.hash(input.password, 12);
     try {
-      const user = await withTransaction(pool, async (client) => {
-        const inserted = await client.query<UserRow>(
-          `INSERT INTO users (email, display_name, password_hash)
-           VALUES ($1, $2, $3)
-           RETURNING id, email, display_name, role`,
-          [input.email.toLowerCase(), displayName, passwordHash]
-        );
-        const createdUser = inserted.rows[0];
-        if (createdUser === undefined) {
-          throw new Error("User insert returned no row");
-        }
-        await client.query(
-          "INSERT INTO wallets (user_id, balance_paise) VALUES ($1, $2)",
-          [createdUser.id, 100_000_000]
-        );
-        await client.query(
-          `INSERT INTO ledger_entries (account_id, entry_type, amount, balance_after)
-           SELECT account.id, 'deposit', account.cash_balance, account.cash_balance
-           FROM accounts AS account
-           WHERE account.user_id = $1`,
-          [createdUser.id]
-        );
-        return createdUser;
+      const user = await createRegisteredUser(pool, {
+        email: input.email.toLowerCase(), displayName, passwordHash
       });
       response.status(201).json(authResponse(user, environment.JWT_SECRET));
     } catch (error) {
@@ -123,69 +161,105 @@ export function createAuthRouter(pool: Pool, environment: Environment, objectSto
     response.json(authResponse(user, environment.JWT_SECRET));
   });
 
-  router.post("/google", async (request, response) => {
-    if (!environment.GOOGLE_CLIENT_ID) {
-      throw new ApiError(503, "GOOGLE_SIGN_IN_NOT_CONFIGURED", "Google sign-in is not configured yet");
+  router.get("/google", (_request, response) => {
+    if (!environment.GOOGLE_CLIENT_ID || !environment.GOOGLE_CLIENT_SECRET || !environment.GOOGLE_REDIRECT_URI) {
+      response.redirect(302, googleCallbackUrl(environment, "not_configured"));
+      return;
     }
-    const idToken = typeof request.body?.credential === "string" ? request.body.credential : "";
-    if (!idToken || idToken.length > 10_000) {
-      throw new ApiError(400, "INVALID_GOOGLE_CREDENTIAL", "Google did not provide a valid sign-in credential");
-    }
-    const googleResponse = await fetch(`https://oauth2.googleapis.com/tokeninfo?id_token=${encodeURIComponent(idToken)}`);
-    if (!googleResponse.ok) {
-      throw new ApiError(401, "INVALID_GOOGLE_CREDENTIAL", "Google sign-in could not verify your account");
-    }
-    const claims: unknown = await googleResponse.json();
-    if (typeof claims !== "object" || claims === null) {
-      throw new ApiError(401, "INVALID_GOOGLE_CREDENTIAL", "Google sign-in could not verify your account");
-    }
-    const payload = claims as Record<string, unknown>;
-    const issuerValid = payload.iss === "accounts.google.com" || payload.iss === "https://accounts.google.com";
-    const expiresAt = Number(payload.exp);
-    if (payload.aud !== environment.GOOGLE_CLIENT_ID || !issuerValid || !Number.isFinite(expiresAt) || expiresAt <= Date.now() / 1000 ||
-        payload.email_verified !== "true" || typeof payload.email !== "string" || typeof payload.sub !== "string" ||
-        typeof payload.name !== "string") {
-      throw new ApiError(401, "INVALID_GOOGLE_CREDENTIAL", "Google sign-in could not verify your account");
-    }
+    const flow = createGoogleFlowState();
+    const client = googleClientFactory(environment.GOOGLE_CLIENT_ID, environment.GOOGLE_CLIENT_SECRET, environment.GOOGLE_REDIRECT_URI);
+    response.setHeader("Set-Cookie", `${googleStateCookie}=${encodeURIComponent(sealGoogleFlowState(flow, environment.JWT_SECRET))}; ${googleCookieOptions(new URL(environment.GOOGLE_REDIRECT_URI).protocol === "https:")}`);
+    response.setHeader("Cache-Control", "no-store");
+    response.redirect(302, createGoogleAuthorizationUrl(client, flow));
+  });
 
-    const email = payload.email.toLowerCase();
-    const googleSub = payload.sub;
-    const existing = await pool.query<UserRow>(
-      `SELECT id, email, display_name, role FROM users WHERE google_sub = $1 OR email = $2 LIMIT 1`,
-      [googleSub, email]
-    );
-    let user = existing.rows[0];
-    if (user !== undefined) {
-      await pool.query("UPDATE users SET google_sub = $1 WHERE id = $2 AND google_sub IS NULL", [googleSub, user.id]);
-    } else {
-      const displayName = xss(payload.name, { whiteList: {}, stripIgnoreTag: true, stripIgnoreTagBody: ["script", "style"] }).trim().slice(0, 60) || "Google user";
-      const randomPasswordHash = await bcrypt.hash(randomBytes(32).toString("hex"), 12);
-      try {
-        user = await withTransaction(pool, async (client) => {
-          const inserted = await client.query<UserRow>(
-            `INSERT INTO users (email, display_name, password_hash, google_sub)
-             VALUES ($1, $2, $3, $4) RETURNING id, email, display_name, role`,
-            [email, displayName, randomPasswordHash, googleSub]
-          );
-          const createdUser = inserted.rows[0];
-          if (createdUser === undefined) throw new Error("Google user insert returned no row");
-          await client.query("INSERT INTO wallets (user_id, balance_paise) VALUES ($1, $2)", [createdUser.id, 100_000_000]);
-          await client.query(
-            `INSERT INTO ledger_entries (account_id, entry_type, amount, balance_after)
-             SELECT account.id, 'deposit', account.cash_balance, account.cash_balance FROM accounts AS account WHERE account.user_id = $1`,
-            [createdUser.id]
-          );
-          return createdUser;
-        });
-      } catch (error) {
-        if (typeof error === "object" && error !== null && "code" in error && error.code === "23505") {
-          throw new ApiError(409, "GOOGLE_ACCOUNT_LINK_CONFLICT", "This Google account is already linked. Please sign in with your existing method.");
-        }
-        throw error;
-      }
+  router.get("/google/callback", async (request, response) => {
+    const clearCookie = `${googleStateCookie}=; ${googleCookieOptions(new URL(environment.GOOGLE_REDIRECT_URI).protocol === "https:").replace("Max-Age=600", "Max-Age=0")}`;
+    response.setHeader("Set-Cookie", clearCookie);
+    response.setHeader("Cache-Control", "no-store");
+    const stateQuery = typeof request.query.state === "string" ? request.query.state : "";
+    const flow = openGoogleFlowState(readCookie(request, googleStateCookie) ?? "", environment.JWT_SECRET);
+    const stateBytes = Buffer.from(stateQuery);
+    const expectedStateBytes = flow === null ? Buffer.alloc(0) : Buffer.from(flow.state);
+    if (flow === null || stateBytes.length !== expectedStateBytes.length || !timingSafeEqual(stateBytes, expectedStateBytes)) {
+      response.redirect(303, googleCallbackUrl(environment, "state_invalid"));
+      return;
     }
-    if (user === undefined) throw new ApiError(500, "AUTHENTICATION_FAILED", "Google sign-in could not create a session");
-    response.status(existing.rows[0] === undefined ? 201 : 200).json(authResponse(user, environment.JWT_SECRET));
+    if (typeof request.query.error === "string") {
+      response.redirect(303, googleCallbackUrl(environment, "cancelled"));
+      return;
+    }
+    const code = typeof request.query.code === "string" ? request.query.code : "";
+    if (!code || code.length > 2048) {
+      response.redirect(303, googleCallbackUrl(environment, "provider_error"));
+      return;
+    }
+    try {
+      const oauth = googleClientFactory(environment.GOOGLE_CLIENT_ID, environment.GOOGLE_CLIENT_SECRET, environment.GOOGLE_REDIRECT_URI);
+      const { tokens } = await oauth.getToken({ code, codeVerifier: flow.codeVerifier });
+      const idToken = tokens.id_token;
+      if (idToken == null) throw new Error("No ID token returned");
+      const ticket = await oauth.verifyIdToken({ idToken, audience: environment.GOOGLE_CLIENT_ID }) as unknown as import("google-auth-library").LoginTicket;
+      const claims = ticket.getPayload();
+      if (claims === undefined || claims.iss !== "https://accounts.google.com" || claims.aud !== environment.GOOGLE_CLIENT_ID ||
+          typeof claims.exp !== "number" || claims.exp <= Date.now() / 1000 || claims.nonce !== flow.nonce ||
+          claims.email_verified !== true || typeof claims.email !== "string" || typeof claims.sub !== "string" ||
+          typeof claims.name !== "string") {
+        throw new Error("Google identity claims did not satisfy policy");
+      }
+      const email = claims.email.toLowerCase();
+      const linked = await pool.query<UserRow>("SELECT id, email, display_name, role FROM users WHERE google_sub = $1", [claims.sub]);
+      let user = linked.rows[0];
+      if (user === undefined) {
+        const emailOwner = await pool.query("SELECT id FROM users WHERE email = $1", [email]);
+        if (emailOwner.rows.length > 0) {
+          response.redirect(303, googleCallbackUrl(environment, "account_link_required"));
+          return;
+        }
+        const displayName = xss(claims.name, { whiteList: {}, stripIgnoreTag: true, stripIgnoreTagBody: ["script", "style"] }).trim().slice(0, 60) || "Google user";
+        const passwordHash = await bcrypt.hash(randomBytes(32).toString("hex"), 12);
+        try {
+          user = await createRegisteredUser(pool, { email, displayName, passwordHash, googleSub: claims.sub });
+        } catch (error) {
+          if (typeof error === "object" && error !== null && "code" in error && error.code === "23505") {
+            response.redirect(303, googleCallbackUrl(environment, "account_link_required"));
+            return;
+          }
+          throw error;
+        }
+      }
+      if (user === undefined) throw new Error("Google user resolution failed");
+      const handoff = randomBytes(32).toString("base64url");
+      const handoffHash = createHash("sha256").update(handoff).digest("hex");
+      await pool.query(
+        "INSERT INTO google_oauth_handoffs (code_hash, user_id, expires_at) VALUES ($1, $2, $3)",
+        [handoffHash, user.id, new Date(Date.now() + googleHandoffLifetimeMs)]
+      );
+      response.redirect(303, googleCallbackUrl(environment, undefined, handoff));
+    } catch {
+      response.redirect(303, googleCallbackUrl(environment, "provider_error"));
+    }
+  });
+
+  router.post("/google/exchange", async (request, response) => {
+    response.setHeader("Cache-Control", "no-store");
+    if (request.get("origin") !== environment.CLIENT_ORIGIN) {
+      throw new ApiError(403, "ORIGIN_NOT_ALLOWED", "This origin is not allowed");
+    }
+    const handoff = typeof request.body?.handoff === "string" ? request.body.handoff : "";
+    if (!/^[A-Za-z0-9_-]{40,64}$/.test(handoff)) throw new ApiError(400, "INVALID_GOOGLE_HANDOFF", "Google sign-in could not be completed");
+    const handoffHash = createHash("sha256").update(handoff).digest("hex");
+    const consumed = await pool.query<{ user_id: string }>(
+      "DELETE FROM google_oauth_handoffs WHERE code_hash = $1 AND expires_at > now() RETURNING user_id",
+      [handoffHash]
+    );
+    const userId = consumed.rows[0]?.user_id;
+    if (userId === undefined) throw new ApiError(401, "GOOGLE_HANDOFF_EXPIRED", "Google sign-in has expired. Please try again.");
+    const result = await pool.query<UserRow>("SELECT id, email, display_name, role FROM users WHERE id = $1", [userId]);
+    const user = result.rows[0];
+    if (user === undefined) throw new ApiError(401, "GOOGLE_HANDOFF_EXPIRED", "Google sign-in has expired. Please try again.");
+    response.setHeader("Cache-Control", "no-store");
+    response.json(authResponse(user, environment.JWT_SECRET));
   });
 
   router.get("/me", requireAuth, async (request, response) => {

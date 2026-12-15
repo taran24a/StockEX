@@ -10,6 +10,7 @@ import { useAuth } from "../auth";
 
 export type QuotesSocketStatus = "connecting" | "connected" | "disconnected";
 type OrderUpdate = Extract<WebSocketServerMessage, { type: "order.update" }>;
+type WatchlistAlertUpdate = Extract<WebSocketServerMessage, { type: "watchlist.alert.triggered" }>;
 
 const reconnectDelay = (attempt: number) => Math.min(1_000 * 2 ** Math.min(attempt, 5), 30_000);
 
@@ -30,12 +31,14 @@ export function useQuotesSocket() {
   const queryClient = useQueryClient();
   const [status, setStatus] = useState<QuotesSocketStatus>("disconnected");
   const [recentOrderEvents, setRecentOrderEvents] = useState<OrderUpdate[]>([]);
+  const [recentWatchlistAlerts, setRecentWatchlistAlerts] = useState<WatchlistAlertUpdate[]>([]);
   const [error, setError] = useState<string | null>(null);
 
   useEffect(() => {
     if (token === null) {
       setStatus("disconnected");
       setRecentOrderEvents([]);
+      setRecentWatchlistAlerts([]);
       setError(null);
       return;
     }
@@ -53,7 +56,6 @@ export function useQuotesSocket() {
       try {
         const url = new URL("/ws", window.location.href);
         url.protocol = url.protocol === "https:" ? "wss:" : "ws:";
-        url.searchParams.set("token", token);
         socket = new WebSocket(url);
       } catch {
         setError("The authenticated live connection could not be started.");
@@ -67,13 +69,7 @@ export function useQuotesSocket() {
         if (!active) {
           return;
         }
-        retry = 0;
-        setStatus("connected");
-        setError(null);
-        const message = WebSocketClientMessageSchema.parse({
-          type: "subscribe",
-          channels: ["quotes", "orders", "portfolio"]
-        });
+        const message = WebSocketClientMessageSchema.parse({ type: "authenticate", token });
         currentSocket.send(JSON.stringify(message));
       });
       currentSocket.addEventListener("message", (event) => {
@@ -90,6 +86,31 @@ export function useQuotesSocket() {
         const parsed = WebSocketServerMessageSchema.safeParse(raw);
         if (!parsed.success) {
           setError("A live update did not match the expected data format.");
+          return;
+        }
+        if (parsed.data.type === "ready") {
+          const subscribe = WebSocketClientMessageSchema.parse({
+            type: "subscribe",
+            channels: ["quotes", "orders", "portfolio", "alerts"]
+          });
+          currentSocket.send(JSON.stringify(subscribe));
+          return;
+        }
+        if (parsed.data.type === "subscribed") {
+          retry = 0;
+          setStatus("connected");
+          setError(null);
+          // REST snapshots and persisted order events repair any updates missed while disconnected.
+          void Promise.all([
+            queryClient.invalidateQueries({ queryKey: ["orders"] }),
+            queryClient.invalidateQueries({ queryKey: ["orders", "recent-events"] }),
+            queryClient.invalidateQueries({ queryKey: ["portfolio"] }),
+            queryClient.invalidateQueries({ queryKey: ["portfolio", "performance"] }),
+            queryClient.invalidateQueries({ queryKey: ["risk"] }),
+            queryClient.invalidateQueries({ queryKey: ["watchlist-alerts"] }),
+            queryClient.invalidateQueries({ queryKey: ["league", "challenges"] }),
+            queryClient.invalidateQueries({ queryKey: ["league", "challenge"] })
+          ]);
           return;
         }
         handleMessage(parsed.data);
@@ -133,6 +154,9 @@ export function useQuotesSocket() {
           queryClient.invalidateQueries({ queryKey: ["risk"] }),
           queryClient.invalidateQueries({ queryKey: ["risk", "alerts"] })
         ]);
+      } else if (message.type === "watchlist.alert.triggered") {
+        setRecentWatchlistAlerts((current) => [message, ...current.filter((item) => item.data.alertId !== message.data.alertId)].slice(0, 10));
+        void queryClient.invalidateQueries({ queryKey: ["watchlist-alerts"] });
       } else if (message.type === "error") {
         setError(message.message);
       }
@@ -148,5 +172,5 @@ export function useQuotesSocket() {
     };
   }, [queryClient, token]);
 
-  return { status, recentOrderEvents, error };
+  return { status, recentOrderEvents, recentWatchlistAlerts, error };
 }

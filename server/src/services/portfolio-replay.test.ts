@@ -86,7 +86,7 @@ describe("portfolio ledger rebuild and order replay", () => {
     });
   });
 
-  it("produces account projection frames as order fill events are replayed", () => {
+  it("replays separate order-state and fill-detail events", () => {
     const events: ReplayEvent[] = [
       {
         id: "event-validated",
@@ -97,10 +97,18 @@ describe("portfolio ledger rebuild and order replay", () => {
         createdAt: "2026-10-25T10:00:00.000Z"
       },
       {
-        id: "event-fill",
+        id: "event-state",
         aggregateId: "order-buy",
         eventType: "ORDER_FILLED",
         sequenceNumber: 2,
+        payload: { status: "filled", filledQuantity: 10 },
+        createdAt: "2026-10-25T10:00:01.000Z"
+      },
+      {
+        id: "event-fill-detail",
+        aggregateId: "order-buy",
+        eventType: "ORDER_FILL_DETAIL",
+        sequenceNumber: 3,
         payload: { fillId: "fill-a", quantity: 10 },
         createdAt: "2026-10-25T10:00:01.000Z"
       }
@@ -113,13 +121,36 @@ describe("portfolio ledger rebuild and order replay", () => {
       fills
     );
 
-    expect(frames).toHaveLength(2);
+    expect(frames).toHaveLength(3);
     expect(frames[0]).toMatchObject({
       eventType: "ORDER_VALIDATED",
       cashBalancePaise: 10_000,
       holdings: []
     });
     expect(frames[1]).toMatchObject({
+      eventType: "ORDER_FILLED",
+      cashBalancePaise: 10_000,
+      holdings: []
+    });
+    expect(frames[2]).toMatchObject({
+      eventType: "ORDER_FILL_DETAIL",
+      cashBalancePaise: 8_999,
+      holdings: [{ symbol: "ALFA", quantity: 10, averageCostPaise: 100 }]
+    });
+  });
+
+  it("continues replaying historical fill details stored as ORDER_FILLED", () => {
+    const legacyEvent: ReplayEvent = {
+      id: "event-legacy-fill",
+      aggregateId: "order-buy",
+      eventType: "ORDER_FILLED",
+      sequenceNumber: 1,
+      payload: { fillId: "fill-a", quantity: 10 },
+      createdAt: "2026-10-25T10:00:01.000Z"
+    };
+    const frames = replayPortfolioEvents(10_000, [legacyEvent], [legacyEvent], entries, fills);
+
+    expect(frames[0]).toMatchObject({
       eventType: "ORDER_FILLED",
       cashBalancePaise: 8_999,
       holdings: [{ symbol: "ALFA", quantity: 10, averageCostPaise: 100 }]
@@ -132,6 +163,10 @@ describe("portfolio ledger rebuild and order replay", () => {
     expect(humanizeOrderEvent("ORDER_MATCHED", { symbol: "ALFA" }))
       .toBe("Order matching completed for ALFA");
     expect(humanizeOrderEvent("ORDER_FILLED", { quantity: 10 }))
+      .toBe("Order fill executed for 10 shares");
+    expect(humanizeOrderEvent("ORDER_FILLED", { status: "filled", filledQuantity: 10 }))
+      .toBe("Order filled");
+    expect(humanizeOrderEvent("ORDER_FILL_DETAIL", { quantity: 10 }))
       .toBe("Order fill executed for 10 shares");
     expect(humanizeOrderEvent("ORDER_CANCELLED", { reason: "USER_CANCELLED" }))
       .toBe("Order was cancelled: USER_CANCELLED");

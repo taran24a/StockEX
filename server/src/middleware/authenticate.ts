@@ -1,6 +1,7 @@
 import type { RequestHandler } from "express";
 import type { Request } from "express";
 import jwt from "jsonwebtoken";
+import type { Pool } from "pg";
 import { z } from "zod";
 import { ForbiddenError, UnauthorizedError } from "../services/errors.js";
 
@@ -56,6 +57,39 @@ export function requireRole(...roles: AuthenticatedUser["role"][]): RequestHandl
       return;
     }
     next();
+  };
+}
+
+/** Checks privileged roles against the current account record so a demoted admin's old JWT cannot retain access. */
+export function requireCurrentRole(pool: Pick<Pool, "query">, ...roles: AuthenticatedUser["role"][]): RequestHandler {
+  return async (request, _response, next) => {
+    const authenticated = request.auth;
+    if (authenticated === undefined) {
+      next(new UnauthorizedError());
+      return;
+    }
+    if (!roles.includes(authenticated.role)) {
+      next(new ForbiddenError("Your account role cannot access this resource"));
+      return;
+    }
+    try {
+      const current = await pool.query<{ role: AuthenticatedUser["role"] }>(
+        "SELECT role FROM users WHERE id = $1",
+        [authenticated.id]
+      );
+      const role = current.rows[0]?.role;
+      if (role === undefined) {
+        next(new UnauthorizedError("The authenticated account no longer exists"));
+        return;
+      }
+      if (role !== authenticated.role || !roles.includes(role)) {
+        next(new ForbiddenError("Your account role no longer has access to this resource"));
+        return;
+      }
+      next();
+    } catch (error) {
+      next(error);
+    }
   };
 }
 

@@ -257,11 +257,19 @@ export function createAvatarRouter(
            WHERE id = $1`,
             [order.id]
           );
+          await client.query(
+            `INSERT INTO domain_events
+               (aggregate_type, aggregate_id, event_type, sequence_number, payload, request_id)
+             SELECT 'order', $1, 'ORDER_CANCELLED', COALESCE(MAX(sequence_number), 0) + 1, $2::jsonb, $3
+             FROM domain_events WHERE aggregate_type = 'order' AND aggregate_id = $1`,
+            [order.id, JSON.stringify({ orderId: order.id, reason: "ACCOUNT_RESET", releasedReservationPaise: reservation }),
+              response.locals.requestId ?? null]
+          );
           if (reservation > 0) {
             await client.query(
-              `INSERT INTO ledger_entries (account_id, fill_id, entry_type, amount, balance_after)
-             VALUES ($1, NULL, 'release', $2, $3)`,
-              [account.id, reservation, databaseInteger(account.cash_balance, "cash balance")]
+              `INSERT INTO ledger_entries (account_id, fill_id, entry_type, amount, balance_after, order_id)
+             VALUES ($1, NULL, 'release', $2, $3, $4)`,
+              [account.id, reservation, databaseInteger(account.cash_balance, "cash balance"), order.id]
             );
           }
         }

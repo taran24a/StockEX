@@ -23,6 +23,16 @@ type EventPayloads = {
     makerFeePaise: number;
     takerFeePaise: number;
   }];
+  watchlistAlert: [alert: {
+    userId: string;
+    alertId: string;
+    watchlistId: string;
+    symbol: string;
+    condition: "above" | "below";
+    targetPricePaise: number;
+    triggeredPricePaise: number;
+    triggeredAt: string;
+  }];
 };
 
 class TypedEventBus extends EventEmitter {

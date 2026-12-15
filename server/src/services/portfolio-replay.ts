@@ -74,6 +74,11 @@ export function humanizeOrderEvent(eventType: string, payload: Record<string, un
     case "ORDER_MATCHED":
       return `Order matching completed for ${symbol}`;
     case "ORDER_FILLED":
+      if (typeof payload.fillId !== "string" && typeof payload.quantity !== "number") {
+        return "Order filled";
+      }
+      return `Order fill executed${typeof payload.quantity === "number" ? ` for ${payload.quantity} shares` : ""}`;
+    case "ORDER_FILL_DETAIL":
       return `Order fill executed${typeof payload.quantity === "number" ? ` for ${payload.quantity} shares` : ""}`;
     case "ORDER_PARTIALLY_FILLED":
       return "Order was partially filled";
@@ -210,7 +215,9 @@ export function replayPortfolioEvents(
     return aggregateDelta === 0 ? a.sequenceNumber - b.sequenceNumber : aggregateDelta;
   })) {
     if (
-      (event.eventType === "ORDER_FILLED" || event.eventType === "ORDER_PARTIALLY_FILLED") &&
+      (event.eventType === "ORDER_FILL_DETAIL" ||
+        ((event.eventType === "ORDER_FILLED" || event.eventType === "ORDER_PARTIALLY_FILLED") &&
+          typeof event.payload.fillId === "string")) &&
       typeof event.payload.fillId === "string"
     ) {
       const fillId = event.payload.fillId;

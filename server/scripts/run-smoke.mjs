@@ -10,7 +10,8 @@ if (process.env.SMOKE_DATABASE_URL === undefined) {
 const vitestCli = fileURLToPath(new URL("../../node_modules/vitest/vitest.mjs", import.meta.url));
 const result = spawnSync(
   process.execPath,
-  [vitestCli, "run", "src/smoke.e2e.test.ts"],
+  // Both suites share tradewise_test and the smoke test runs the market maker, so they run one file at a time.
+  [vitestCli, "run", "src/smoke.e2e.test.ts", "src/matching.integration.test.ts", "src/risk-guardian.integration.test.ts", "--no-file-parallelism"],
   {
     cwd: fileURLToPath(new URL("../", import.meta.url)),
     env: process.env,

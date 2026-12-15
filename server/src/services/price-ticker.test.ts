@@ -32,7 +32,7 @@ describe("price ticker", () => {
 
     try {
       await vi.waitFor(() => {
-        expect(query).toHaveBeenCalledOnce();
+        expect(query).toHaveBeenCalledTimes(2);
         expect(onQuote).toHaveBeenCalledWith(quote);
       });
       expect(quoteCache.get("ALFA")).toEqual(quote);
@@ -44,6 +44,25 @@ describe("price ticker", () => {
     } finally {
       stop();
       eventBus.off("quote", onQuote);
+    }
+  });
+
+  it("emits a private alert event when a feed quote crosses a persisted threshold", async () => {
+    vi.stubGlobal("fetch", vi.fn(async () => new Response(
+      JSON.stringify({ quotes: [quote] }),
+      { status: 200, headers: { "Content-Type": "application/json" } }
+    )));
+    const triggered = { userId: "user-1", alertId: "alert-1", watchlistId: "list-1", symbol: "ALFA", condition: "above" as const, targetPricePaise: 12_000_000, triggeredPricePaise: quote.pricePaise, triggeredAt: quote.updatedAt };
+    const query = vi.fn().mockResolvedValueOnce({ rows: [], rowCount: 1 }).mockResolvedValueOnce({ rows: [triggered] });
+    const onAlert = vi.fn();
+    eventBus.on("watchlistAlert", onAlert);
+    const stop = startPriceTicker({ query } as unknown as Pool, "http://feed.test", 60_000);
+    try {
+      await vi.waitFor(() => expect(onAlert).toHaveBeenCalledWith(triggered));
+      expect(query).toHaveBeenCalledTimes(2);
+    } finally {
+      stop();
+      eventBus.off("watchlistAlert", onAlert);
     }
   });
 

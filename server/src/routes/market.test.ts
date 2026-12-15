@@ -1,10 +1,15 @@
 import express from "express";
+import jwt from "jsonwebtoken";
 import type { Pool } from "pg";
 import request from "supertest";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { errorHandler } from "../middleware/error-handler.js";
 import { quoteCache } from "../market/quote-cache.js";
 import { createMarketRouter } from "./market.js";
+
+const jwtSecret = "market-route-test-secret-long-enough";
+const userId = "4b8fbe96-52f4-45b9-a373-195af22bcf22";
+const authHeader = { Authorization: `Bearer ${jwt.sign({ sub: userId, role: "user" }, jwtSecret)}` };
 
 afterEach(() => {
   vi.unstubAllGlobals();
@@ -13,12 +18,40 @@ afterEach(() => {
 
 function marketApp(pool: Pool) {
   const app = express();
-  app.use("/market", createMarketRouter(pool, "http://feed.test"));
+  app.use("/market", createMarketRouter(pool, "http://feed.test", "synthetic", "", jwtSecret));
   app.use(errorHandler);
   return app;
 }
 
 describe("market candle route", () => {
+  it("returns validated recent fills for the requested instrument to an authenticated user", async () => {
+    const tradeId = "ec8fbe96-52f4-45b9-a373-195af22bcf22";
+    const executedAt = new Date("2026-12-10T10:00:00.000Z");
+    const query = vi.fn().mockResolvedValue({ rows: [{
+      id: tradeId, price_paise: "12500", quantity: "3", aggressor_side: "buy", executed_at: executedAt
+    }] });
+    const response = await request(marketApp({ query } as unknown as Pool))
+      .get("/market/ALFA/trades?limit=10")
+      .set(authHeader);
+
+    expect(response.status).toBe(200);
+    expect(response.body.trades).toEqual([{
+      id: tradeId, pricePaise: 12_500, quantity: 3, aggressorSide: "buy", executedAt: executedAt.toISOString()
+    }]);
+    expect(query.mock.calls[0]?.[1]).toEqual(["ALFA", 10]);
+    expect(query.mock.calls[0]?.[0]).toContain("FROM fills AS fill");
+  });
+
+  it("requires authentication and rejects out-of-range recent-trade limits", async () => {
+    const query = vi.fn();
+    const app = marketApp({ query } as unknown as Pool);
+    const unauthorized = await request(app).get("/market/ALFA/trades");
+    const invalid = await request(app).get("/market/ALFA/trades?limit=51").set(authHeader);
+    expect(unauthorized.status).toBe(401);
+    expect(invalid.status).toBe(400);
+    expect(query).not.toHaveBeenCalled();
+  });
+
   it("returns searchable instrument data with matching live quotes", async () => {
     const id = "e246e1cb-8d22-4e59-b139-8fbaf801874d";
     const quote = {

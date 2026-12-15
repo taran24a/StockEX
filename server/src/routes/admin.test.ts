@@ -18,8 +18,17 @@ function authorization(userRole: "user" | "admin", subject = userRole === "admin
 
 function adminApp(pool: Pool, controls?: SimulationControls) {
   const app = express();
+  const query = pool.query?.bind(pool) as ((sql: string, values?: unknown[]) => Promise<unknown>) | undefined;
+  const currentAdminRole = (pool as Pool & { currentAdminRole?: "user" | "admin" }).currentAdminRole ?? "admin";
+  const roleQuery = vi.fn(async (_sql: string, _values?: unknown[]) => ({ rows: [{ role: currentAdminRole }] }));
+  const checkedPool = {
+    ...pool,
+    query: vi.fn((sql: string, values?: unknown[]) => sql === "SELECT role FROM users WHERE id = $1"
+      ? roleQuery(sql, values)
+      : query?.(sql, values) ?? Promise.reject(new Error(`Unexpected database query: ${sql}`)))
+  } as unknown as Pool;
   app.use(express.json());
-  app.use("/api/admin", createAdminRouter(pool, secret, controls));
+  app.use("/api/admin", createAdminRouter(checkedPool, secret, controls));
   app.use(errorHandler);
   return app;
 }
@@ -163,5 +172,17 @@ describe("admin routes", () => {
 
     expect(response.status).toBe(503);
     expect(response.body.error.code).toBe("SIMULATION_UNAVAILABLE");
+  });
+
+  it("denies an administrator token after the stored account role has been demoted", async () => {
+    const query = vi.fn();
+    const pool = { query, currentAdminRole: "user" } as unknown as Pool;
+    const response = await request(adminApp(pool))
+      .get("/api/admin/users")
+      .set(authorization("admin"));
+
+    expect(response.status).toBe(403);
+    expect(response.body.error.code).toBe("FORBIDDEN");
+    expect(query).not.toHaveBeenCalled();
   });
 });

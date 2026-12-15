@@ -59,6 +59,9 @@ const defaultLandingPageContent = {
 export function createApp(dependencies?: AppDependencies): express.Express {
   const app = express();
   app.disable("x-powered-by");
+  if (dependencies !== undefined && dependencies.environment.TRUST_PROXY_HOPS > 0) {
+    app.set("trust proxy", dependencies.environment.TRUST_PROXY_HOPS);
+  }
   app.use(requestIdMiddleware);
   app.use(helmet());
   app.use(cors({
@@ -199,7 +202,8 @@ export function createApp(dependencies?: AppDependencies): express.Express {
       pool,
       environment.MOCK_FEED_URL,
       environment.MARKET_DATA_PROVIDER,
-      environment.GROWW_ACCESS_TOKEN
+      environment.GROWW_ACCESS_TOKEN,
+      environment.JWT_SECRET
     ));
     app.use("/api/watchlists", createWatchlistsRouter(pool, environment.JWT_SECRET));
     app.use("/api/quotes", createQuotesRouter(environment.MOCK_FEED_URL));

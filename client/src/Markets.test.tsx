@@ -4,7 +4,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { MemoryRouter } from "react-router-dom";
 import type { ReactNode } from "react";
 import { ApiClientError } from "./api";
-import { MarketsPage, OrderTicket } from "./Markets";
+import { MarketsPage, OrderTicket, RecentTradesPanel } from "./Markets";
 
 const { apiRequestMock, useAuthMock } = vi.hoisted(() => ({
   apiRequestMock: vi.fn(),
@@ -151,6 +151,7 @@ describe("markets workspace", () => {
     fireEvent.keyDown(screen.getByRole("spinbutton", { name: "Order quantity" }), { key: "b" });
     expect(screen.getByRole("button", { name: "SELL", pressed: true })).toBeTruthy();
     fireEvent.click(screen.getByRole("button", { name: "SELL" }));
+    expect(screen.getByText("Estimated net proceeds")).toBeTruthy();
     fireEvent.click(screen.getByRole("button", { name: "SELL ALFA" }));
 
     await waitFor(() => expect(apiRequestMock).toHaveBeenCalledWith(
@@ -170,6 +171,37 @@ describe("markets workspace", () => {
       })
     ));
     expect((await screen.findByRole("status")).textContent).toContain("Order filled · 2 ALFA share(s) · LIMIT");
+  });
+
+  it("loads the persisted recent trade tape with a useful empty state", async () => {
+    apiRequestMock.mockImplementation((path: string) => {
+      if (path === "/api/market/ALFA/trades?limit=20") return Promise.resolve({ trades: [{
+        id: "ec8fbe96-52f4-45b9-a373-195af22bcf22",
+        pricePaise: 12_500,
+        quantity: 3,
+        aggressorSide: "buy",
+        executedAt: "2026-12-10T10:00:00.000Z"
+      }] });
+      return Promise.reject(new Error(`Unexpected API request: ${path}`));
+    });
+    renderPage(<RecentTradesPanel symbol="ALFA" />);
+    expect(await screen.findByText("Buy initiated")).toBeTruthy();
+    expect(screen.getByText("₹125.00")).toBeTruthy();
+    expect(apiRequestMock).toHaveBeenCalledWith("/api/market/ALFA/trades?limit=20", expect.anything(), "signed-token");
+  });
+
+  it("shows recent-trade loading, empty, and error states", async () => {
+    let reject!: (error: Error) => void;
+    apiRequestMock.mockImplementation(() => new Promise((_resolve, fail) => { reject = fail; }));
+    renderPage(<RecentTradesPanel symbol="ALFA" />);
+    expect(screen.getByText("Loading recent trades…")).toBeTruthy();
+    reject(new Error("temporary failure"));
+    expect(await screen.findByRole("alert")).toBeTruthy();
+
+    cleanup();
+    apiRequestMock.mockResolvedValue({ trades: [] });
+    renderPage(<RecentTradesPanel symbol="BRAVO" />);
+    expect(await screen.findByText("No trades have executed for BRAVO yet.")).toBeTruthy();
   });
 
   it("surfaces a human-readable risk rejection from the order API", async () => {

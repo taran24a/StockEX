@@ -1,3 +1,4 @@
+# Local development stack only; it has no TLS termination or production edge proxy.
 services:
   postgres:
     image: postgres:16-alpine
@@ -52,15 +53,18 @@ services:
       context: .
       dockerfile: Dockerfile.server
     environment:
-      NODE_ENV: development
+      NODE_ENV: ${NODE_ENV:-development}
       PORT: 3000
       DATABASE_URL: postgresql://${POSTGRES_USER:-tradewise}:${POSTGRES_PASSWORD:-tradewise}@postgres:5432/${POSTGRES_DB:-tradewise}
       JWT_SECRET: ${JWT_SECRET:-local-development-secret-change-before-deployment}
       MOCK_FEED_URL: http://feed:4000
       MARKET_DATA_PROVIDER: ${MARKET_DATA_PROVIDER:-synthetic}
       GROWW_ACCESS_TOKEN: ${GROWW_ACCESS_TOKEN:-}
-      CLIENT_ORIGIN: http://localhost:5173
+      CLIENT_ORIGIN: ${CLIENT_ORIGIN:-http://localhost:5173}
+      TRUST_PROXY_HOPS: ${TRUST_PROXY_HOPS:-0}
       GOOGLE_CLIENT_ID: ${GOOGLE_CLIENT_ID:-}
+      GOOGLE_CLIENT_SECRET: ${GOOGLE_CLIENT_SECRET:-}
+      GOOGLE_REDIRECT_URI: ${GOOGLE_REDIRECT_URI:-http://localhost:3000/api/auth/google/callback}
       MINIO_ENDPOINT: minio
       MINIO_PORT: 9000
       MINIO_USE_SSL: "false"
@@ -94,8 +98,6 @@ services:
     build:
       context: .
       dockerfile: Dockerfile.client
-      args:
-        VITE_GOOGLE_CLIENT_ID: ${GOOGLE_CLIENT_ID:-}
     ports:
       - "127.0.0.1:5173:80"
     depends_on:

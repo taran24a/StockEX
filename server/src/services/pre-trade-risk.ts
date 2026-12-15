@@ -2,6 +2,10 @@ export interface PreTradeRiskRules {
   maxOrderNotionalPaise: number;
   maxSingleStockConcentrationPct: number;
   maxSectorConcentrationPct: number;
+  // Optional guardian limits (Phase D). Undefined or null means the limit is not set.
+  maxPositionQuantity?: number | null;
+  maxDailyLossPaise?: number | null;
+  maxDrawdownPct?: number | null;
 }
 
 export interface ExistingRiskHolding {
@@ -17,10 +21,22 @@ export interface PreTradeRiskInput {
   orderNotionalPaise: number;
   totalEquityPaise: number;
   holdings: ExistingRiskHolding[];
+  // Guardian context, needed only when the matching optional limit is set.
+  quantity?: number;
+  heldQuantity?: number;
+  pendingBuyQuantity?: number;
+  dailyLossPaise?: number;
+  drawdownPct?: number;
 }
 
 export interface RiskRejection {
-  rule: "MAX_ORDER_NOTIONAL" | "MAX_SINGLE_STOCK_CONCENTRATION" | "MAX_SECTOR_CONCENTRATION";
+  rule:
+    | "MAX_ORDER_NOTIONAL"
+    | "MAX_SINGLE_STOCK_CONCENTRATION"
+    | "MAX_SECTOR_CONCENTRATION"
+    | "MAX_POSITION_QUANTITY"
+    | "DAILY_LOSS_LIMIT"
+    | "MAX_DRAWDOWN";
   message: string;
   currentPct?: number;
   projectedPct?: number;
@@ -83,7 +99,9 @@ export function evaluatePreTradeRisk(
     throw new RangeError("Order notional must be a positive safe integer");
   }
   for (const [name, value] of Object.entries(rules)) {
-    if (!Number.isFinite(value) || value <= 0 || (name !== "maxOrderNotionalPaise" && value > 100)) {
+    if (value === null || value === undefined) continue;
+    const percentRule = name.endsWith("Pct");
+    if (typeof value !== "number" || !Number.isFinite(value) || value <= 0 || (percentRule && value > 100)) {
       throw new RangeError(`Risk rule ${name} is invalid`);
     }
   }
@@ -95,6 +113,33 @@ export function evaluatePreTradeRisk(
       rule: "MAX_ORDER_NOTIONAL",
       message: `Order notional ${formatRupees(input.orderNotionalPaise)} exceeds your ${formatRupees(rules.maxOrderNotionalPaise)} maximum`
     };
+  }
+  // Loss stops and position limits only restrict buys: selling always reduces risk.
+  if (input.side === "buy") {
+    if (rules.maxDailyLossPaise !== null && rules.maxDailyLossPaise !== undefined &&
+        (input.dailyLossPaise ?? 0) >= rules.maxDailyLossPaise) {
+      return {
+        rule: "DAILY_LOSS_LIMIT",
+        message: `Today's loss of ${formatRupees(input.dailyLossPaise ?? 0)} has reached your ${formatRupees(rules.maxDailyLossPaise)} daily loss limit; new buys are blocked until tomorrow`
+      };
+    }
+    if (rules.maxDrawdownPct !== null && rules.maxDrawdownPct !== undefined &&
+        (input.drawdownPct ?? 0) >= rules.maxDrawdownPct) {
+      return {
+        rule: "MAX_DRAWDOWN",
+        message: `Equity is ${input.drawdownPct ?? 0}% below its peak, at or beyond your ${rules.maxDrawdownPct}% drawdown limit; new buys are blocked`,
+        currentPct: input.drawdownPct ?? 0
+      };
+    }
+    if (rules.maxPositionQuantity !== null && rules.maxPositionQuantity !== undefined && input.quantity !== undefined) {
+      const committed = (input.heldQuantity ?? 0) + (input.pendingBuyQuantity ?? 0);
+      if (committed + input.quantity > rules.maxPositionQuantity) {
+        return {
+          rule: "MAX_POSITION_QUANTITY",
+          message: `This trade would take ${input.symbol} to ${committed + input.quantity} shares including open buy orders, above your ${rules.maxPositionQuantity}-share position limit`
+        };
+      }
+    }
   }
   if (input.totalEquityPaise === 0) {
     return null;

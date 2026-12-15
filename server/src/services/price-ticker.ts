@@ -3,6 +3,7 @@ import { eventBus } from "../events/bus.js";
 import { logger } from "../logger.js";
 import { fetchMarketPrices } from "../market/feed-client.js";
 import { quoteCache } from "../market/quote-cache.js";
+import { evaluateWatchlistPriceAlerts } from "./watchlist-price-alerts.js";
 import type { SimulationControls } from "./simulation-controls.js";
 
 export function startPriceTicker(
@@ -38,6 +39,10 @@ export function startPriceTicker(
       quoteCache.setMany(quotes);
       for (const quote of quotes) {
         eventBus.emit("quote", quote);
+      }
+      const triggeredAlerts = await evaluateWatchlistPriceAlerts(pool, quotes);
+      for (const alert of triggeredAlerts) {
+        eventBus.emit("watchlistAlert", alert);
       }
     } catch (error) {
       logger.error({ err: error }, "Price ticker update failed");

@@ -1,5 +1,6 @@
 import {
   MarketInstrumentsResponseSchema,
+  RiskGuardianResponseSchema,
   RiskAlertSchema,
   RiskAlertReadRequestSchema,
   RiskAlertsResponseSchema,
@@ -8,6 +9,7 @@ import {
   RiskRulesInputSchema,
   RiskRulesSchema,
   RiskSummarySchema,
+  type RiskGuardianResponse,
   type RiskRulesInput
 } from "@tradewise/shared";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
@@ -18,11 +20,26 @@ import { useAuth } from "./auth";
 import { formatPaise } from "./format";
 
 const alertsLimit = 50;
+const optionalPattern = (pattern: RegExp, message: string) => z.string().trim().refine(
+  (value) => value === "" || pattern.test(value),
+  message
+);
 const ruleFormSchema = z.object({
   maxOrderNotional: z.string().regex(/^\d+(\.\d{1,2})?$/, "Enter an amount with up to two decimal places."),
   maxSingleStockConcentration: z.string().regex(/^\d+(\.\d{1,2})?$/, "Enter a percentage with up to two decimal places."),
-  maxSectorConcentration: z.string().regex(/^\d+(\.\d{1,2})?$/, "Enter a percentage with up to two decimal places.")
+  maxSectorConcentration: z.string().regex(/^\d+(\.\d{1,2})?$/, "Enter a percentage with up to two decimal places."),
+  maxPositionQuantity: optionalPattern(/^\d+$/, "Enter a whole number of shares, or leave blank for no limit."),
+  maxDailyLoss: optionalPattern(/^\d+(\.\d{1,2})?$/, "Enter an amount with up to two decimal places, or leave blank."),
+  maxDrawdown: optionalPattern(/^\d+(\.\d{1,2})?$/, "Enter a percentage with up to two decimal places, or leave blank.")
 });
+const ruleFieldByInput = {
+  maxOrderNotionalPaise: "maxOrderNotional",
+  maxSingleStockConcentrationPct: "maxSingleStockConcentration",
+  maxSectorConcentrationPct: "maxSectorConcentration",
+  maxPositionQuantity: "maxPositionQuantity",
+  maxDailyLossPaise: "maxDailyLoss",
+  maxDrawdownPct: "maxDrawdown"
+} as const;
 
 type RuleFormValues = z.infer<typeof ruleFormSchema>;
 type RuleFormErrors = Partial<Record<keyof RuleFormValues, string>>;
@@ -68,6 +85,182 @@ function ConcentrationGauge({
   );
 }
 
+function OptionalLimitField({
+  id, label, hint, value, error, inputMode, onChange
+}: {
+  id: string;
+  label: string;
+  hint: string;
+  value: string;
+  error: string | undefined;
+  inputMode: "numeric" | "decimal";
+  onChange(value: string): void;
+}) {
+  // The hint and error sit outside the <label> so the input's accessible name is just the label text;
+  // they are linked with aria-describedby instead.
+  return (
+    <div className="risk-optional-field">
+      <label htmlFor={id}>{label}</label>
+      <input
+        aria-describedby={error ? `${id}-error` : `${id}-hint`}
+        aria-invalid={error !== undefined}
+        id={id}
+        inputMode={inputMode}
+        onChange={(event) => onChange(event.target.value)}
+        placeholder="No limit"
+        value={value}
+      />
+      {error ? <small id={`${id}-error`}>{error}</small> : <em id={`${id}-hint`}>{hint}</em>}
+    </div>
+  );
+}
+
+const statusLabel: Record<RiskGuardianResponse["dailyLoss"]["status"], string> = {
+  ok: "Within limit",
+  warning: "Near limit",
+  breach: "Limit reached",
+  not_set: "No limit set"
+};
+const ratingLabel: Record<RiskGuardianResponse["diversification"]["rating"], string> = {
+  no_holdings: "No holdings",
+  concentrated: "Concentrated",
+  moderate: "Moderately diversified",
+  diversified: "Diversified"
+};
+
+function signedPaise(paise: number): string {
+  return `${paise > 0 ? "+" : ""}${formatPaise(paise)}`;
+}
+
+function GuardianMetric({ label, value, detail, status }: {
+  label: string;
+  value: string;
+  detail: string;
+  status?: RiskGuardianResponse["dailyLoss"]["status"];
+}) {
+  return (
+    <div className={`risk-guardian-metric${status === undefined ? "" : ` is-${status}`}`}>
+      <span>{label}</span>
+      <strong>{value}</strong>
+      <small>{status === undefined ? detail : `${statusLabel[status]} · ${detail}`}</small>
+    </div>
+  );
+}
+
+export function RiskGuardian({ report }: { report: RiskGuardianResponse }) {
+  const { dailyLoss, drawdown, diversification } = report;
+  const limitedPositions = report.positions.filter((position) => position.status !== "not_set");
+  return (
+    <div className="risk-guardian">
+      <div aria-label="Risk guardian metrics" className="risk-guardian-metrics" role="group">
+        <GuardianMetric
+          detail={`${formatPaise(report.reservedPaise)} reserved by open buys`}
+          label="Buying power"
+          value={formatPaise(report.buyingPowerPaise)}
+        />
+        <GuardianMetric
+          detail={dailyLoss.limitPaise === null ? `Started at ${formatPaise(dailyLoss.startOfDayEquityPaise)}` : `Loss ${formatPaise(dailyLoss.lossPaise)} of ${formatPaise(dailyLoss.limitPaise)}`}
+          label="Today's P&L"
+          status={dailyLoss.status}
+          value={`${signedPaise(dailyLoss.pnlPaise)} (${dailyLoss.pnlPct > 0 ? "+" : ""}${dailyLoss.pnlPct.toFixed(2)}%)`}
+        />
+        <GuardianMetric
+          detail={drawdown.limitPct === null ? `Peak ${formatPaise(drawdown.peakEquityPaise)} · worst ${drawdown.maxPct.toFixed(2)}%` : `Limit ${drawdown.limitPct.toFixed(2)}% · worst ${drawdown.maxPct.toFixed(2)}%`}
+          label="Drawdown from peak"
+          status={drawdown.status}
+          value={`${drawdown.currentPct.toFixed(2)}%`}
+        />
+        <GuardianMetric
+          detail={`${diversification.holdingsCount} holdings · ${diversification.sectorCount} sectors · HHI ${diversification.hhi.toFixed(2)}`}
+          label="Diversification"
+          value={diversification.holdingsCount === 0 ? ratingLabel.no_holdings : `${diversification.effectiveHoldings.toFixed(1)} effective · ${ratingLabel[diversification.rating]}`}
+        />
+      </div>
+
+      <div className="risk-allocation" aria-label="Cash and invested split">
+        <div className="risk-allocation-bar" aria-hidden="true">
+          <span style={{ width: `${Math.min(Math.max(report.investedPct, 0), 100)}%` }} />
+        </div>
+        <p>Invested {formatPaise(report.investedPaise)} ({report.investedPct.toFixed(1)}%) · Cash {formatPaise(report.cashPaise)} ({report.cashPct.toFixed(1)}%) · Equity {formatPaise(report.equityPaise)}</p>
+      </div>
+
+      {report.sectors.length > 0 && (
+        <div className="orders-mini-table-wrap" role="region" aria-label="Scrollable sector exposure table" tabIndex={0}>
+          <table className="orders-mini-table risk-exposure-table">
+            <caption>Sector exposure</caption>
+            <thead><tr><th scope="col">Sector</th><th scope="col">Holdings</th><th scope="col">Value</th><th scope="col">Share of equity</th><th scope="col">Status</th></tr></thead>
+            <tbody>
+              {report.sectors.map((sector) => (
+                <tr key={sector.name}>
+                  <th scope="row">{sector.name}</th>
+                  <td>{sector.symbols.join(", ")}</td>
+                  <td>{formatPaise(sector.marketValuePaise)}</td>
+                  <td>{sector.concentrationPct.toFixed(2)}% <span className="risk-limit-note">/ {sector.limitPct}%</span></td>
+                  <td><span className={`risk-status is-${sector.status}`}>{statusLabel[sector.status]}</span></td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        </div>
+      )}
+
+      {limitedPositions.length > 0 && (
+        <div className="orders-mini-table-wrap" role="region" aria-label="Scrollable position limits table" tabIndex={0}>
+          <table className="orders-mini-table risk-exposure-table">
+            <caption>Position limits</caption>
+            <thead><tr><th scope="col">Instrument</th><th scope="col">Held</th><th scope="col">On open buys</th><th scope="col">Limit</th><th scope="col">Used</th></tr></thead>
+            <tbody>
+              {limitedPositions.map((position) => (
+                <tr key={position.symbol}>
+                  <th scope="row">{position.symbol}</th>
+                  <td>{position.quantity.toLocaleString("en-IN")}</td>
+                  <td>{position.pendingBuyQuantity.toLocaleString("en-IN")}</td>
+                  <td>{position.limit?.toLocaleString("en-IN")}</td>
+                  <td><span className={`risk-status is-${position.status}`}>{position.utilisationPct?.toFixed(1)}%</span></td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        </div>
+      )}
+
+      <section aria-label="Risk recommendations" className="risk-recommendations">
+        <h4>Recommendations</h4>
+        {report.recommendations.length === 0 ? (
+          <RiskMessage>No risk limits are near or over their thresholds. Recommendations appear here when one is.</RiskMessage>
+        ) : (
+          <ul>
+            {report.recommendations.map((item) => (
+              <li className={`risk-recommendation is-${item.severity}`} key={item.id}>
+                <div className="risk-alert-heading"><span className={`risk-severity is-${item.severity}`} /><strong>{item.title}</strong></div>
+                <p>{item.explanation}</p>
+                {item.action !== null && <p className="risk-recommendation-action">{item.action}</p>}
+                <details>
+                  <summary>How this is calculated</summary>
+                  <code>{item.formula}</code>
+                </details>
+              </li>
+            ))}
+          </ul>
+        )}
+      </section>
+      <p className="risk-guardian-footnote">Figures use stored prices as of {new Date(report.asOf).toLocaleString()} (trading day {report.tradingDay}, Asia/Kolkata).</p>
+    </div>
+  );
+}
+
+// A blank optional limit is sent as null only when it clears a saved limit; otherwise it is left out,
+// so saving the form never changes a limit the user did not touch.
+function optionalLimit<K extends string>(
+  key: K,
+  value: string,
+  parse: (value: string) => number,
+  saved: number | null | undefined
+): Partial<Record<K, number | null>> {
+  if (value !== "") return { [key]: parse(value) } as Record<K, number>;
+  return saved == null ? {} : { [key]: null } as Record<K, null>;
+}
+
 function RulesForm({ token, onSaved }: { token: string; onSaved(): Promise<void> }) {
   const queryClient = useQueryClient();
   const rules = useQuery({
@@ -91,7 +284,10 @@ function RulesForm({ token, onSaved }: { token: string; onSaved(): Promise<void>
   const initialValues: RuleFormValues | null = rules.data === undefined ? null : {
     maxOrderNotional: (rules.data.maxOrderNotionalPaise / 100).toFixed(2),
     maxSingleStockConcentration: String(rules.data.maxSingleStockConcentrationPct),
-    maxSectorConcentration: String(rules.data.maxSectorConcentrationPct)
+    maxSectorConcentration: String(rules.data.maxSectorConcentrationPct),
+    maxPositionQuantity: rules.data.maxPositionQuantity == null ? "" : String(rules.data.maxPositionQuantity),
+    maxDailyLoss: rules.data.maxDailyLossPaise == null ? "" : (rules.data.maxDailyLossPaise / 100).toFixed(2),
+    maxDrawdown: rules.data.maxDrawdownPct == null ? "" : String(rules.data.maxDrawdownPct)
   };
   const currentValues = values ?? initialValues;
 
@@ -99,7 +295,10 @@ function RulesForm({ token, onSaved }: { token: string; onSaved(): Promise<void>
     setValues((current) => ({ ...(current ?? initialValues ?? {
       maxOrderNotional: "",
       maxSingleStockConcentration: "",
-      maxSectorConcentration: ""
+      maxSectorConcentration: "",
+      maxPositionQuantity: "",
+      maxDailyLoss: "",
+      maxDrawdown: ""
     }), [key]: value }));
     setErrors((current) => ({ ...current, [key]: undefined }));
   }
@@ -112,8 +311,8 @@ function RulesForm({ token, onSaved }: { token: string; onSaved(): Promise<void>
       const nextErrors: RuleFormErrors = {};
       for (const issue of formResult.error.issues) {
         const field = issue.path[0];
-        if (field === "maxOrderNotional" || field === "maxSingleStockConcentration" || field === "maxSectorConcentration") {
-          nextErrors[field] = issue.message;
+        if (typeof field === "string" && field in ruleFormSchema.shape) {
+          nextErrors[field as keyof RuleFormValues] = issue.message;
         }
       }
       setErrors(nextErrors);
@@ -124,15 +323,18 @@ function RulesForm({ token, onSaved }: { token: string; onSaved(): Promise<void>
     const rulesResult = RiskRulesInputSchema.safeParse({
       maxOrderNotionalPaise: Math.round(Number(parsedValues.maxOrderNotional) * 100),
       maxSingleStockConcentrationPct: Number(parsedValues.maxSingleStockConcentration),
-      maxSectorConcentrationPct: Number(parsedValues.maxSectorConcentration)
+      maxSectorConcentrationPct: Number(parsedValues.maxSectorConcentration),
+      ...optionalLimit("maxPositionQuantity", parsedValues.maxPositionQuantity, Number, rules.data?.maxPositionQuantity),
+      ...optionalLimit("maxDailyLossPaise", parsedValues.maxDailyLoss, (value) => Math.round(Number(value) * 100), rules.data?.maxDailyLossPaise),
+      ...optionalLimit("maxDrawdownPct", parsedValues.maxDrawdown, Number, rules.data?.maxDrawdownPct)
     });
     if (!rulesResult.success) {
       const nextErrors: RuleFormErrors = {};
       for (const issue of rulesResult.error.issues) {
         const field = issue.path[0];
-        if (field === "maxOrderNotionalPaise") nextErrors.maxOrderNotional = issue.message;
-        if (field === "maxSingleStockConcentrationPct") nextErrors.maxSingleStockConcentration = issue.message;
-        if (field === "maxSectorConcentrationPct") nextErrors.maxSectorConcentration = issue.message;
+        if (typeof field === "string" && field in ruleFieldByInput) {
+          nextErrors[ruleFieldByInput[field as keyof typeof ruleFieldByInput]] = issue.message;
+        }
       }
       setErrors(nextErrors);
       return;
@@ -180,6 +382,33 @@ function RulesForm({ token, onSaved }: { token: string; onSaved(): Promise<void>
         />
         {errors.maxSectorConcentration && <small id="risk-max-sector-error">{errors.maxSectorConcentration}</small>}
       </label>
+      <OptionalLimitField
+        error={errors.maxPositionQuantity}
+        hint="Shares held plus open buy orders, per instrument. Blank = no limit."
+        id="risk-max-position"
+        inputMode="numeric"
+        label="Maximum position size (shares)"
+        onChange={(value) => update("maxPositionQuantity", value)}
+        value={currentValues.maxPositionQuantity}
+      />
+      <OptionalLimitField
+        error={errors.maxDailyLoss}
+        hint="New buys stop for the day once reached. Blank = no limit."
+        id="risk-max-daily-loss"
+        inputMode="decimal"
+        label="Daily loss limit (₹)"
+        onChange={(value) => update("maxDailyLoss", value)}
+        value={currentValues.maxDailyLoss}
+      />
+      <OptionalLimitField
+        error={errors.maxDrawdown}
+        hint="Fall from peak equity that blocks new buys. Blank = no limit."
+        id="risk-max-drawdown"
+        inputMode="decimal"
+        label="Maximum drawdown (%)"
+        onChange={(value) => update("maxDrawdown", value)}
+        value={currentValues.maxDrawdown}
+      />
       {saveRules.error instanceof Error && <RiskMessage error>Risk rules could not be saved: {saveRules.error.message}</RiskMessage>}
       {saveRules.isSuccess && <RiskMessage>Risk limits saved.</RiskMessage>}
       <button className="risk-primary-action" disabled={saveRules.isPending} type="submit">
@@ -295,6 +524,12 @@ export function RiskPage() {
     queryFn: () => apiRequest("/api/v1/risk/rules", RiskRulesSchema, token ?? undefined),
     enabled: token !== null
   });
+  const guardian = useQuery({
+    queryKey: ["risk", "guardian"],
+    queryFn: () => apiRequest("/api/v1/risk/guardian", RiskGuardianResponseSchema, token ?? undefined),
+    enabled: token !== null,
+    refetchInterval: 30_000
+  });
   const concentrations = useMemo(() => [
     ...(summary.data?.singleStocks ?? []).map((item) => ({ ...item, kind: "Stock" as const })),
     ...(summary.data?.sectors ?? []).map((item) => ({ ...item, kind: "Sector" as const }))
@@ -312,6 +547,15 @@ export function RiskPage() {
       <section aria-labelledby="risk-rules-heading" className="workspace-panel risk-panel">
         <div className="risk-section-heading"><div><p className="workspace-eyebrow">Account controls</p><h3 id="risk-rules-heading">Risk limits</h3></div></div>
         {token === null ? <RiskMessage error>Your session is unavailable. Sign in again to manage risk limits.</RiskMessage> : <RulesForm token={token} onSaved={() => queryClient.invalidateQueries({ queryKey: ["risk", "summary"] })} />}
+      </section>
+
+      <section aria-labelledby="risk-guardian-heading" className="workspace-panel risk-panel">
+        <div className="risk-section-heading"><div><p className="workspace-eyebrow">Live portfolio checks</p><h3 id="risk-guardian-heading">Risk guardian</h3></div>
+          {guardian.data !== undefined && <span>Equity {formatPaise(guardian.data.equityPaise)}</span>}
+        </div>
+        {guardian.isPending ? <RiskMessage>Loading risk guardian…</RiskMessage> :
+          guardian.error instanceof Error ? <RiskMessage error>Risk guardian could not be loaded: {guardian.error.message}</RiskMessage> :
+            guardian.data === undefined ? <RiskMessage error>Risk guardian data is unavailable.</RiskMessage> : <RiskGuardian report={guardian.data} />}
       </section>
 
       <section aria-labelledby="risk-concentration-heading" className="workspace-panel risk-panel">

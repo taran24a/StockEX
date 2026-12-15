@@ -1,10 +1,16 @@
-import { AccountPortfolioResponseSchema, RiskAlertsResponseSchema } from "@tradewise/shared";
+import {
+  AccountPortfolioResponseSchema,
+  RecentOrderNotificationsResponseSchema,
+  RiskAlertsResponseSchema,
+  WatchlistPriceAlertsResponseSchema,
+  type RecentOrderNotification,
+  type WatchlistPriceAlert
+} from "@tradewise/shared";
 import { useQuery } from "@tanstack/react-query";
 import { lazy, Suspense, useEffect, useRef, useState } from "react";
 import { Link, NavLink, Navigate, Route, Routes, useLocation, useNavigate } from "react-router-dom";
 import { apiRequest } from "./api";
 import { useAuth } from "./auth";
-import { DashboardOverview, WorkspaceStub } from "./DashboardOverview";
 import { formatPaise } from "./format";
 import { useQuotesSocket } from "./hooks/useQuotesSocket";
 import { Spinner } from "./components/ui";
@@ -12,9 +18,12 @@ import { TradeWiseLogo } from "./components/TradeWiseLogo";
 
 const MarketsPage = lazy(() => import("./Markets").then((module) => ({ default: module.MarketsPage })));
 const MarketDetailPage = lazy(() => import("./Markets").then((module) => ({ default: module.MarketDetailPage })));
+const DashboardOverview = lazy(() => import("./DashboardOverview").then((module) => ({ default: module.DashboardOverview })));
+const WorkspaceStub = lazy(() => import("./DashboardOverview").then((module) => ({ default: module.WorkspaceStub })));
 const OrdersPage = lazy(() => import("./Orders").then((module) => ({ default: module.OrdersPage })));
 const PortfolioPage = lazy(() => import("./Portfolio").then((module) => ({ default: module.PortfolioPage })));
 const RiskPage = lazy(() => import("./Risk").then((module) => ({ default: module.RiskPage })));
+const AnalyticsPage = lazy(() => import("./Analytics").then((module) => ({ default: module.AnalyticsPage })));
 const ProfilePage = lazy(() => import("./Profile").then((module) => ({ default: module.ProfilePage })));
 const LeaguePage = lazy(() => import("./League").then((module) => ({ default: module.LeaguePage })));
 
@@ -23,6 +32,7 @@ const navigation = [
   { label: "Markets", path: "/app/markets", mark: "M" },
   { label: "Orders", path: "/app/orders", mark: "O" },
   { label: "Portfolio", path: "/app/portfolio", mark: "P" },
+  { label: "Analytics", path: "/app/analytics", mark: "A" },
   { label: "Risk", path: "/app/risk", mark: "R" },
   { label: "Profile", path: "/app/profile", mark: "U" },
   { label: "League", path: "/app/league", mark: "L" }
@@ -33,8 +43,10 @@ const pageTitles: Record<string, string> = {
   "/app/markets": "Markets",
   "/app/orders": "Orders",
   "/app/portfolio": "Portfolio",
+  "/app/analytics": "Analytics",
   "/app/risk": "Risk",
-  "/app/profile": "Profile"
+  "/app/profile": "Profile",
+  "/app/league": "League"
 };
 
 function Brand({ iconOnly }: { iconOnly: boolean }) {
@@ -101,14 +113,22 @@ function Sidebar({
   );
 }
 
-type RecentOrderEvents = ReturnType<typeof useQuotesSocket>["recentOrderEvents"];
-
 function Notifications({
   onClose,
-  recentOrderEvents
+  orderNotifications,
+  watchlistNotifications,
+  orderNotificationsLoading,
+  watchlistNotificationsLoading,
+  orderNotificationsError,
+  watchlistNotificationsError
 }: {
   onClose(): void;
-  recentOrderEvents: RecentOrderEvents;
+  orderNotifications: RecentOrderNotification[];
+  watchlistNotifications: WatchlistPriceAlert[];
+  orderNotificationsLoading: boolean;
+  watchlistNotificationsLoading: boolean;
+  orderNotificationsError: string | null;
+  watchlistNotificationsError: string | null;
 }) {
   const { token } = useAuth();
   const alerts = useQuery({
@@ -117,12 +137,22 @@ function Notifications({
     enabled: token !== null
   });
   const activeAlerts = (alerts.data?.alerts ?? []).filter((alert) => alert.acknowledgedAt === null);
+  const triggeredWatchlistAlerts = watchlistNotifications.filter((alert) => alert.triggeredAt !== null).slice(0, 5);
 
   return (
       <section aria-label="Notifications" className="workspace-popover workspace-notifications" role="dialog">
         <div className="workspace-popover-heading">
           <div><p className="workspace-eyebrow">Account updates</p><h2>Notifications</h2></div>
           <button aria-label="Close notifications" className="workspace-small-close" onClick={onClose} type="button">×</button>
+        </div>
+        <div className="workspace-notification-group">
+          <h3>Watchlist price alerts</h3>
+          {watchlistNotificationsLoading ? <p role="status">Loading price alerts…</p> : watchlistNotificationsError !== null ? <p role="alert">Price alerts could not be loaded: {watchlistNotificationsError}</p> : triggeredWatchlistAlerts.length === 0 ? <p>No triggered price alerts.</p> : triggeredWatchlistAlerts.map((alert) => (
+            <p className="workspace-notification" key={alert.id}>
+              <span className="workspace-notification-dot" />
+              {alert.symbol} reached {formatPaise(alert.triggeredPricePaise ?? alert.targetPricePaise)} ({alert.condition === "above" ? "at or above" : "at or below"} {formatPaise(alert.targetPricePaise)})
+            </p>
+          ))}
         </div>
         <div className="workspace-notification-group">
           <h3>Risk alerts</h3>
@@ -133,11 +163,11 @@ function Notifications({
         </div>
         <div className="workspace-notification-group">
           <h3>Recent order updates</h3>
-          {recentOrderEvents.length === 0 ? <p>No recent order updates.</p> :
-            recentOrderEvents.map((event) => (
-              <p className="workspace-notification" key={event.data.id}>
+          {orderNotificationsLoading ? <p role="status">Loading order updates…</p> : orderNotificationsError !== null ? <p role="alert">Order updates could not be loaded: {orderNotificationsError}</p> : orderNotifications.length === 0 ? <p>No recent order updates.</p> :
+            orderNotifications.map((event) => (
+              <p className="workspace-notification" key={event.id}>
                 <span className="workspace-notification-dot" />
-                {event.data.eventType.replaceAll("_", " ")} · {event.data.payload.symbol && typeof event.data.payload.symbol === "string" ? event.data.payload.symbol : "Order update"}
+                {event.eventType.replaceAll("_", " ")} · {event.message}
               </p>
             ))}
         </div>
@@ -176,7 +206,7 @@ function WorkspaceTopbar({
   onMobileOpen(): void;
 }) {
   const { token } = useAuth();
-  const { status, error, recentOrderEvents } = useQuotesSocket();
+  const { status, error } = useQuotesSocket();
   const location = useLocation();
   const [notificationsOpen, setNotificationsOpen] = useState(false);
   const [userMenuOpen, setUserMenuOpen] = useState(false);
@@ -193,7 +223,21 @@ function WorkspaceTopbar({
     queryFn: () => apiRequest("/api/v1/risk/alerts?limit=5&offset=0", RiskAlertsResponseSchema, token ?? undefined),
     enabled: token !== null
   });
+  const orderNotifications = useQuery({
+    queryKey: ["orders", "recent-events"],
+    queryFn: () => apiRequest("/api/v1/orders/events/recent?limit=10", RecentOrderNotificationsResponseSchema, token ?? undefined),
+    enabled: token !== null,
+    refetchInterval: 60_000
+  });
+  const watchlistNotifications = useQuery({
+    queryKey: ["watchlist-alerts"],
+    queryFn: () => apiRequest("/api/watchlists/alerts", WatchlistPriceAlertsResponseSchema, token ?? undefined),
+    enabled: token !== null,
+    refetchInterval: 60_000
+  });
   const activeAlertCount = (alerts.data?.alerts ?? []).filter((alert) => alert.acknowledgedAt === null).length;
+  const triggeredWatchlistAlerts = (watchlistNotifications.data?.alerts ?? []).filter((alert) => alert.triggeredAt !== null).slice(0, 5);
+  const persistedOrderNotifications = orderNotifications.data?.events ?? [];
   const title = location.pathname.startsWith("/app/markets/")
     ? "Market detail"
     : pageTitles[location.pathname] ?? "Workspace";
@@ -261,10 +305,19 @@ function WorkspaceTopbar({
             <NotificationButton
               activeAlertCount={activeAlertCount}
               expanded={notificationsOpen}
-              orderEventCount={recentOrderEvents.length}
+              orderEventCount={persistedOrderNotifications.length}
+              watchlistAlertCount={triggeredWatchlistAlerts.length}
               onClick={() => { setUserMenuOpen(false); setNotificationsOpen((open) => !open); }}
             />
-            {notificationsOpen && <Notifications onClose={closeNotifications} recentOrderEvents={recentOrderEvents} />}
+            {notificationsOpen && <Notifications
+              onClose={closeNotifications}
+              orderNotifications={persistedOrderNotifications}
+              watchlistNotifications={watchlistNotifications.data?.alerts ?? []}
+              orderNotificationsLoading={orderNotifications.isPending}
+              watchlistNotificationsLoading={watchlistNotifications.isPending}
+              orderNotificationsError={orderNotifications.error instanceof Error ? orderNotifications.error.message : null}
+              watchlistNotificationsError={watchlistNotifications.error instanceof Error ? watchlistNotifications.error.message : null}
+            />}
           </div>
           <div className="workspace-popover-wrap" ref={userMenuRef}>
             <UserMenuButton
@@ -285,14 +338,16 @@ function NotificationButton({
   onClick,
   activeAlertCount,
   orderEventCount,
+  watchlistAlertCount,
   expanded
 }: {
   onClick(): void;
   activeAlertCount: number;
   orderEventCount: number;
+  watchlistAlertCount: number;
   expanded: boolean;
 }) {
-  const count = activeAlertCount + orderEventCount;
+  const count = activeAlertCount + orderEventCount + watchlistAlertCount;
   return (
     <button aria-label={`Notifications, ${count} updates`} aria-expanded={expanded} aria-haspopup="dialog" className={`workspace-icon-button ${expanded ? "is-selected" : ""}`} onClick={onClick} type="button">
       <svg aria-hidden="true" viewBox="0 0 24 24"><path d="M18 9a6 6 0 0 0-12 0c0 7-3 7-3 9h18c0-2-3-2-3-9M10 21h4" /></svg>
@@ -370,6 +425,7 @@ export function WorkspaceLayout() {
               <Route element={<MarketDetailPage />} path="markets/:symbol" />
               <Route element={<OrdersPage />} path="orders" />
               <Route element={<PortfolioPage />} path="portfolio" />
+              <Route element={<AnalyticsPage />} path="analytics" />
               <Route element={<RiskPage />} path="risk" />
               <Route element={<ProfilePage />} path="profile" />
               <Route element={<LeaguePage />} path="league" />

@@ -156,3 +156,69 @@ export function deterministicPortfolioExplanation(metrics: PortfolioInsightMetri
     highlights
   };
 }
+
+export type OrderRejectionRule =
+  | "MAX_ORDER_NOTIONAL"
+  | "MAX_SINGLE_STOCK_CONCENTRATION"
+  | "MAX_SECTOR_CONCENTRATION"
+  | "MAX_POSITION_QUANTITY"
+  | "DAILY_LOSS_LIMIT"
+  | "MAX_DRAWDOWN";
+
+export interface PersistedRiskRejection {
+  rule: OrderRejectionRule;
+  reason: string;
+  orderNotionalPaise: number | null;
+  totalEquityPaise: number | null;
+  rules: Record<string, number | null>;
+}
+
+const rejectionRuleLabels: Record<OrderRejectionRule, string> = {
+  MAX_ORDER_NOTIONAL: "maximum order size",
+  MAX_SINGLE_STOCK_CONCENTRATION: "single-stock concentration",
+  MAX_SECTOR_CONCENTRATION: "sector concentration",
+  MAX_POSITION_QUANTITY: "maximum position size",
+  DAILY_LOSS_LIMIT: "daily loss limit",
+  MAX_DRAWDOWN: "maximum drawdown"
+};
+
+function formatInsightPaise(paise: number): string {
+  const absolute = Math.abs(paise);
+  return `${paise < 0 ? "−" : ""}₹${Math.floor(absolute / 100).toLocaleString("en-IN")}.${String(absolute % 100).padStart(2, "0")}`;
+}
+
+export function deterministicOrderRejectionExplanation(input: {
+  symbol: string;
+  side: "buy" | "sell";
+  quantity: number;
+  rejection: PersistedRiskRejection;
+  metrics: PortfolioInsightMetrics;
+}): { explanation: string; highlights: string[] } {
+  const { rejection, metrics } = input;
+  const facts = [
+    `Recorded rule: ${rejectionRuleLabels[rejection.rule]}.`,
+    rejection.reason.slice(0, 220),
+    rejection.orderNotionalPaise === null ? null : `Recorded order notional: ${formatInsightPaise(rejection.orderNotionalPaise)}.`,
+    rejection.totalEquityPaise === null ? null : `Equity used by that risk check: ${formatInsightPaise(rejection.totalEquityPaise)}.`,
+    `Current portfolio snapshot: equity ${formatInsightPaise(metrics.totalEquityPaise)}, cash ${formatInsightPaise(metrics.cashBalancePaise)}, and ${metrics.holdings.length} holdings.`
+  ].filter((fact): fact is string => fact !== null);
+  return {
+    explanation: `${input.side.toUpperCase()} ${input.quantity} ${input.symbol} shares were rejected by the recorded ${rejectionRuleLabels[rejection.rule]} check. ${rejection.reason} No execution is recorded for this rejected order. The current portfolio figures are a separate snapshot and may differ from the values used when the order was checked.`.slice(0, 1200),
+    highlights: facts.slice(0, 5)
+  };
+}
+
+export function numericOrderRejectionInput(
+  rejection: PersistedRiskRejection,
+  metrics: PortfolioInsightMetrics
+): Record<string, unknown> {
+  return {
+    ...numericOnlyInsightInput(metrics),
+    rejection: {
+      ruleCode: rejection.rule,
+      orderNotionalPaise: rejection.orderNotionalPaise,
+      equityAtRiskCheckPaise: rejection.totalEquityPaise,
+      ruleValues: rejection.rules
+    }
+  };
+}

@@ -3,30 +3,27 @@ import {
   CandlesResponseSchema,
   CreateWatchlistRequestSchema,
   MarketDepthResponseSchema,
+  MarketRecentTradesResponseSchema,
   MarketInstrumentsResponseSchema,
   OrderRequestSchema,
   WatchlistDetailSchema,
   WatchlistsResponseSchema,
   QuotesResponseSchema,
   V1OrderPlacementResponseSchema,
-  type Candle,
   type MarketInstrumentResponse,
   type Quote,
   type OrderSide
 } from "@tradewise/shared";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import {
-  CandlestickSeries,
-  ColorType,
-  createChart,
-  type UTCTimestamp
-} from "lightweight-charts";
-import { useEffect, useMemo, useRef, useState, type ReactNode } from "react";
+import { lazy, Suspense, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { Link, useNavigate, useParams } from "react-router-dom";
 import { ApiClientError, apiRequest } from "./api";
 import { useAuth } from "./auth";
 import { formatPaise } from "./format";
 import { useMarketDataProvider } from "./hooks/useMarketDataProvider";
+import { WatchlistAlerts } from "./WatchlistAlerts";
+
+const CandlestickChart = lazy(() => import("./MarketChart").then((module) => ({ default: module.MarketChart })));
 
 type MarketInstrument = MarketInstrumentResponse;
 type MarketQuote = Quote;
@@ -189,60 +186,11 @@ export function MarketsPage() {
         {addToWatchlist.error instanceof Error && <QueryMessage error>Could not update your watchlist: {addToWatchlist.error.message}</QueryMessage>}
       </section>
 
+      <WatchlistAlerts watchlists={watchlists.data?.watchlists ?? []} token={token} />
+
       <button className="market-back-link" onClick={() => navigate("/app/dashboard")} type="button">Back to dashboard</button>
     </div>
   );
-}
-
-function CandlestickChart({ candles }: { candles: Candle[] }) {
-  const containerRef = useRef<HTMLDivElement>(null);
-
-  useEffect(() => {
-    const container = containerRef.current;
-    if (container === null) {
-      return;
-    }
-    const chart = createChart(container, {
-      width: container.clientWidth || 600,
-      height: 320,
-      layout: { background: { type: ColorType.Solid, color: "#0d141b" }, textColor: "#96a5ae" },
-      grid: { vertLines: { color: "#1b2930" }, horzLines: { color: "#1b2930" } },
-      rightPriceScale: { borderColor: "#26343d" },
-      timeScale: { borderColor: "#26343d", timeVisible: true, secondsVisible: false },
-      crosshair: { vertLine: { color: "#648879" }, horzLine: { color: "#648879" } }
-    });
-    const series = chart.addSeries(CandlestickSeries, {
-      upColor: "#80d39b",
-      downColor: "#e58b8e",
-      borderVisible: false,
-      wickUpColor: "#80d39b",
-      wickDownColor: "#e58b8e",
-      priceFormat: { type: "price", precision: 2, minMove: 0.01 }
-    });
-    series.setData(candles.map((candle) => ({
-      time: Math.floor(Date.parse(candle.ts) / 1000) as UTCTimestamp,
-      open: candle.openPaise / 100,
-      high: candle.highPaise / 100,
-      low: candle.lowPaise / 100,
-      close: candle.closePaise / 100
-    })));
-    chart.timeScale().fitContent();
-    const resizeObserver = typeof ResizeObserver === "undefined"
-      ? null
-      : new ResizeObserver((entries) => {
-          const width = entries[0]?.contentRect.width;
-          if (width !== undefined && width > 0) {
-            chart.applyOptions({ width });
-          }
-        });
-    resizeObserver?.observe(container);
-    return () => {
-        resizeObserver?.disconnect();
-        chart.remove();
-    };
-  }, [candles]);
-
-  return <div aria-label="Candlestick price chart" className="market-chart" ref={containerRef} />;
 }
 
 function formatRupeeInput(paise: number): string {
@@ -323,9 +271,13 @@ export function OrderTicket({
   const feePaise = estimateIsSafe && referencePricePaise !== null
     ? estimatedFeePaise(referencePricePaise, parsedQuantity)
     : null;
+  const estimatedNetPaise = estimatedCostPaise !== null && feePaise !== null
+    ? side === "buy" ? estimatedCostPaise + feePaise : Math.max(0, estimatedCostPaise - feePaise)
+    : null;
   const buyingPowerPaise = portfolio.data === undefined
     ? null
     : portfolio.data.cashBalancePaise - portfolio.data.reservedBalancePaise;
+  const availableShares = portfolio.data?.holdings.find((holding) => holding.symbol === symbol)?.quantity ?? 0;
 
   const order = useMutation({
     mutationFn: async () => {
@@ -351,7 +303,8 @@ export function OrderTicket({
         queryClient.invalidateQueries({ queryKey: ["portfolio"] }),
         queryClient.invalidateQueries({ queryKey: ["orders"] }),
         queryClient.invalidateQueries({ queryKey: ["risk"] }),
-        queryClient.invalidateQueries({ queryKey: ["market", "depth", symbol] })
+        queryClient.invalidateQueries({ queryKey: ["market", "depth", symbol] }),
+        queryClient.invalidateQueries({ queryKey: ["market", "recent-trades", symbol] })
       ]);
     }
   });
@@ -394,13 +347,21 @@ export function OrderTicket({
             <input aria-label="Limit price in rupees" inputMode="decimal" min="0.01" onChange={(event) => setLimitPrice(event.target.value)} step="0.01" type="number" value={limitPrice} />
           </label>
         )}
-        <dl className="market-order-estimate">
-          <div><dt>Reference price</dt><dd>{quote === null ? "Unavailable" : formatPaise(quote.pricePaise)}</dd></div>
-          <div><dt>Estimated cost</dt><dd>{estimatedCostPaise === null ? "—" : formatPaise(estimatedCostPaise)}</dd></div>
-          <div><dt>Estimated fee</dt><dd>{feePaise === null ? "—" : formatPaise(feePaise)}</dd></div>
-          <div><dt>Buying power</dt><dd>{buyingPowerPaise === null ? "Unavailable" : formatPaise(buyingPowerPaise)}</dd></div>
-        </dl>
-        {portfolio.error instanceof Error && <QueryMessage error>Buying power is unavailable: {portfolio.error.message}</QueryMessage>}
+        <section aria-label="Order preview" className="market-order-preview">
+          <h3>Order preview</h3>
+          <dl className="market-order-estimate">
+            <div><dt>Estimated execution price</dt><dd>{referencePricePaise === null ? "Unavailable" : formatPaise(referencePricePaise)}{type === "market" ? " (current quote)" : " (limit)"}</dd></div>
+            <div><dt>Shares</dt><dd>{hasValidQuantity ? parsedQuantity.toLocaleString("en-IN") : "Invalid quantity"}</dd></div>
+            <div><dt>Estimated trade value</dt><dd>{estimatedCostPaise === null ? "—" : formatPaise(estimatedCostPaise)}</dd></div>
+            <div><dt>Estimated fee</dt><dd>{feePaise === null ? "—" : formatPaise(feePaise)}</dd></div>
+            <div><dt>{side === "buy" ? "Estimated total debit" : "Estimated net proceeds"}</dt><dd>{estimatedNetPaise === null ? "—" : formatPaise(estimatedNetPaise)}</dd></div>
+            {side === "buy" ? <div><dt>Buying power</dt><dd>{portfolio.isPending ? "Loading…" : buyingPowerPaise === null ? "Unavailable" : formatPaise(buyingPowerPaise)}</dd></div> :
+              <div><dt>Shares currently held</dt><dd>{portfolio.isPending ? "Loading…" : portfolio.error ? "Unavailable" : availableShares.toLocaleString("en-IN")}</dd></div>}
+          </dl>
+          <p className="market-order-preview-note">Preview uses the latest quote or your limit price. Actual fills and fees may differ for market orders or partial fills.</p>
+        </section>
+        {side === "buy" && buyingPowerPaise !== null && estimatedNetPaise !== null && estimatedNetPaise > buyingPowerPaise && <QueryMessage error>Estimated debit exceeds current buying power. The server will validate the order again before accepting it.</QueryMessage>}
+        {portfolio.error instanceof Error && <QueryMessage error>{side === "buy" ? "Buying power" : "Held shares"} could not be loaded: {portfolio.error.message}</QueryMessage>}
         {!estimateIsSafe && quote !== null && <QueryMessage error>Estimated order amount exceeds the supported range or has invalid inputs.</QueryMessage>}
         {orderError !== null && (
           <p className="market-order-feedback is-error" role="alert">
@@ -456,6 +417,33 @@ function OrderBookDepth({ symbol }: { symbol: string }) {
         )}
     </section>
   );
+}
+
+export function RecentTradesPanel({ symbol }: { symbol: string }) {
+  const { token } = useAuth();
+  const trades = useQuery({
+    queryKey: ["market", "recent-trades", symbol],
+    queryFn: () => apiRequest(`/api/market/${encodeURIComponent(symbol)}/trades?limit=20`, MarketRecentTradesResponseSchema, token ?? undefined),
+    enabled: token !== null && symbol.length > 0,
+    refetchInterval: 5_000
+  });
+  return <section aria-labelledby="recent-trades-heading" className="workspace-panel market-recent-trades">
+    <div className="market-panel-heading"><div><p className="workspace-eyebrow">Completed simulated executions</p><h2 id="recent-trades-heading">Recent trades</h2></div></div>
+    {trades.isPending ? <QueryMessage>Loading recent trades…</QueryMessage> :
+      trades.error instanceof Error ? <QueryMessage error>Recent trades are unavailable: {trades.error.message}</QueryMessage> :
+        (trades.data?.trades ?? []).length === 0 ? <QueryMessage>No trades have executed for {symbol} yet.</QueryMessage> : (
+          <div className="market-table-scroll"><table className="market-table">
+            <thead><tr><th scope="col">Time</th><th scope="col">Initiating side</th><th scope="col">Price</th><th scope="col">Quantity</th></tr></thead>
+            <tbody>{(trades.data?.trades ?? []).map((trade) => <tr key={trade.id}>
+              <td>{new Date(trade.executedAt).toLocaleTimeString()}</td>
+              <td className={trade.aggressorSide === "buy" ? "is-gain" : "is-loss"}>{trade.aggressorSide === "buy" ? "Buy initiated" : "Sell initiated"}</td>
+              <td className="market-numeric">{formatPaise(trade.pricePaise)}</td>
+              <td className="market-numeric">{trade.quantity.toLocaleString("en-IN")}</td>
+            </tr>)}</tbody>
+          </table></div>
+        )}
+    <p className="market-order-preview-note">Shows up to 20 most recent persisted fills. Initiating side is the incoming order side.</p>
+  </section>;
 }
 
 export function MarketDetailPage() {
@@ -528,13 +516,16 @@ export function MarketDetailPage() {
             candles.error instanceof Error ? <QueryMessage error>Candles could not be loaded: {candles.error.message}</QueryMessage> :
               candles.data === undefined ? <QueryMessage error>Candle data could not be loaded.</QueryMessage> : (
               <>
-                <CandlestickChart candles={candles.data.candles} />
+                <Suspense fallback={<QueryMessage>Loading chart…</QueryMessage>}>
+                  <CandlestickChart candles={candles.data.candles} />
+                </Suspense>
                 {candles.data.candles.length === 0 && <p className="market-chart-empty">No candle history is available for this interval.</p>}
               </>
             )}
         </section>
         <OrderTicket key={instrument.symbol} quote={quote} symbol={instrument.symbol} />
         <OrderBookDepth symbol={instrument.symbol} />
+        <RecentTradesPanel symbol={instrument.symbol} />
       </div>
     </div>
   );

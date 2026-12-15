@@ -10,6 +10,8 @@ import type { SimulationControls } from "./simulation-controls.js";
 const BOT_EMAIL = "liquidity-bot@tradewise.internal";
 const ORDER_QUANTITY = 100;
 const INVENTORY_TARGET = ORDER_QUANTITY * 100;
+// A bot quote further than this percentage from the reference price is cancelled and re-quoted.
+const STALE_QUOTE_PCT = 5;
 
 interface InstrumentRow {
   id: string;
@@ -63,13 +65,55 @@ export function startMarketMaker(
             throw new Error("Dedicated market-maker account is missing; run npm run seed");
           }
 
-          const openOrders = await client.query<{ side: "buy" | "sell" }>(
-            `SELECT side FROM orders
-             WHERE account_id = $1 AND instrument_id = $2 AND status IN ('open', 'partially_filled')`,
+          const currentPrice = databaseInteger(instrument.last_price, "market-maker reference price");
+          const newEvents: EventRow[] = [];
+          const openOrders = await client.query<{ id: string; side: "buy" | "sell"; limit_price: string | number; reserved_amount: string | number }>(
+            `SELECT id, side, limit_price, reserved_amount FROM orders
+             WHERE account_id = $1 AND instrument_id = $2 AND status IN ('open', 'partially_filled')
+             FOR UPDATE`,
             [bot.id, instrument.id]
           );
-          const present = new Set(openOrders.rows.map((row) => row.side));
-          const currentPrice = databaseInteger(instrument.last_price, "market-maker reference price");
+          const present = new Set<"buy" | "sell">();
+          let reservedBalance = databaseInteger(bot.reserved_balance, "market-maker reserved cash");
+          for (const quote of openOrders.rows) {
+            const quotePrice = databaseInteger(quote.limit_price, "market-maker quote price");
+            // Quotes left behind by a large reference-price move are withdrawn so the bot keeps quoting near the market.
+            if (Math.abs(quotePrice - currentPrice) * 100 <= currentPrice * STALE_QUOTE_PCT) {
+              present.add(quote.side);
+              continue;
+            }
+            const release = databaseInteger(quote.reserved_amount, "market-maker quote reservation");
+            await client.query(
+              `UPDATE orders SET status = 'cancelled', reserved_amount = 0, cancel_reason = 'QUOTE_REFRESH'
+               WHERE id = $1`,
+              [quote.id]
+            );
+            const payload = { orderId: quote.id, reason: "QUOTE_REFRESH", releasedReservationPaise: release, source: "market-maker" };
+            const cancelEvent = await client.query<{ id: string }>(
+              `INSERT INTO domain_events (aggregate_type, aggregate_id, event_type, sequence_number, payload)
+               SELECT 'order', $1, 'ORDER_CANCELLED', COALESCE(MAX(sequence_number), 0) + 1, $2::jsonb
+               FROM domain_events WHERE aggregate_type = 'order' AND aggregate_id = $1
+               RETURNING id`,
+              [quote.id, JSON.stringify(payload)]
+            );
+            if (release > 0) {
+              await client.query(
+                `UPDATE accounts SET reserved_balance = reserved_balance - $2,
+                 version = version + 1, updated_at = now() WHERE id = $1`,
+                [bot.id, release]
+              );
+              await client.query(
+                `INSERT INTO ledger_entries (account_id, entry_type, amount, balance_after, order_id)
+                 VALUES ($1, 'release', $2, $3, $4)`,
+                [bot.id, release, bot.cash_balance, quote.id]
+              );
+              reservedBalance -= release;
+            }
+            const cancelEventId = cancelEvent.rows[0]?.id;
+            if (cancelEventId !== undefined) {
+              newEvents.push({ id: cancelEventId, aggregateId: quote.id, eventType: "ORDER_CANCELLED", payload });
+            }
+          }
           await client.query(
             `INSERT INTO positions
                (user_id, symbol, quantity, average_cost_paise, account_id, instrument_id, avg_cost)
@@ -99,13 +143,12 @@ export function startMarketMaker(
               const price = databaseInteger(row.limit_price, "market bid");
               return best === undefined || price > best ? price : best;
             }, undefined);
-          const newEvents: EventRow[] = [];
 
           const createRestingOrder = async (
             side: "buy" | "sell",
             price: number,
             reservation: number
-          ): Promise<void> => {
+          ): Promise<string> => {
             const id = randomUUID();
             await client.query(
               `INSERT INTO orders
@@ -131,26 +174,27 @@ export function startMarketMaker(
                 payload: { orderId: id, side, symbol: instrument.symbol, source: "market-maker" }
               });
             }
+            return id;
           };
 
           const availableCash = databaseInteger(bot.cash_balance, "market-maker cash") -
-            databaseInteger(bot.reserved_balance, "market-maker reserved cash");
+            reservedBalance;
           const bidReservationBigInt = calculateBuyReservation(ORDER_QUANTITY, bid);
           if (bidReservationBigInt > BigInt(Number.MAX_SAFE_INTEGER)) {
             throw new Error("Market-maker bid reservation exceeds the safe integer range");
           }
           const bidReservation = Number(bidReservationBigInt);
           if (!present.has("buy") && (bestAsk === undefined || bid < bestAsk) && availableCash >= bidReservation) {
-            await createRestingOrder("buy", bid, bidReservation);
+            const bidOrderId = await createRestingOrder("buy", bid, bidReservation);
             await client.query(
               `UPDATE accounts SET reserved_balance = reserved_balance + $2,
                version = version + 1, updated_at = now() WHERE id = $1`,
               [bot.id, bidReservation]
             );
             await client.query(
-              `INSERT INTO ledger_entries (account_id, entry_type, amount, balance_after)
-               VALUES ($1, 'reserve', $2, $3)`,
-              [bot.id, -bidReservation, bot.cash_balance]
+              `INSERT INTO ledger_entries (account_id, entry_type, amount, balance_after, order_id)
+               VALUES ($1, 'reserve', $2, $3, $4)`,
+              [bot.id, -bidReservation, bot.cash_balance, bidOrderId]
             );
           }
 

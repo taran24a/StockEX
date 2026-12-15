@@ -22,12 +22,15 @@ const ClaimsSchema = z.object({
 });
 
 const HEARTBEAT_INTERVAL_MS = 30_000;
+const AUTHENTICATION_TIMEOUT_MS = 5_000;
+const MAX_BUFFERED_BYTES = 1_048_576;
 
 interface ConnectedClient {
-  userId: string;
+  userId: string | null;
   socket: WebSocket;
   channels: Set<WebSocketChannel>;
   alive: boolean;
+  authenticationTimer: ReturnType<typeof setTimeout>;
 }
 
 interface OrderOwnerRow {
@@ -50,6 +53,10 @@ function send(client: ConnectedClient, message: WebSocketServerMessage): void {
   if (client.socket.readyState !== WebSocket.OPEN) {
     return;
   }
+  if (client.socket.bufferedAmount > MAX_BUFFERED_BYTES) {
+    client.socket.close(1013, "Client is too slow to receive updates");
+    return;
+  }
   const parsed = WebSocketServerMessageSchema.parse(message);
   client.socket.send(JSON.stringify(parsed));
 }
@@ -58,10 +65,12 @@ export function attachTradingWebSocket(
   server: Server,
   pool: Pool,
   secret: string,
+  allowedOrigin: string,
   heartbeatIntervalMs = HEARTBEAT_INTERVAL_MS
 ): () => void {
   const websocketServer = new WebSocketServer({ noServer: true, maxPayload: 16 * 1024 });
   const clients = new Set<ConnectedClient>();
+  const expectedOrigin = new URL(allowedOrigin).origin;
 
   const handleUpgrade = (request: IncomingMessage, socket: Duplex, head: Buffer): void => {
     let url: URL;
@@ -73,40 +82,29 @@ export function attachTradingWebSocket(
     if (url.pathname !== "/ws") {
       return;
     }
-    const tokens = url.searchParams.getAll("token");
-    if (tokens.length !== 1 || tokens[0] === undefined) {
-      rejectUpgrade(socket, 401, "Unauthorized");
+    if (url.searchParams.has("token")) {
+      rejectUpgrade(socket, 400, "Bad Request");
       return;
     }
-    try {
-      const payload = jwt.verify(tokens[0], secret);
-      if (typeof payload === "string") {
-        rejectUpgrade(socket, 401, "Unauthorized");
-        return;
-      }
-      const claims = ClaimsSchema.safeParse(payload);
-      if (!claims.success) {
-        rejectUpgrade(socket, 401, "Unauthorized");
-        return;
-      }
-      const userId = claims.data.sub;
-      websocketServer.handleUpgrade(request, socket, head, (websocket) => {
-        websocketServer.emit("connection", websocket, request, userId);
-      });
-    } catch {
-      rejectUpgrade(socket, 401, "Unauthorized");
+    if (request.headers.origin !== expectedOrigin) {
+      rejectUpgrade(socket, 403, "Forbidden");
+      return;
     }
+    websocketServer.handleUpgrade(request, socket, head, (websocket) => {
+      websocketServer.emit("connection", websocket, request);
+    });
   };
 
-  websocketServer.on("connection", (socket: WebSocket, _request: IncomingMessage, userId: string) => {
+  websocketServer.on("connection", (socket: WebSocket) => {
     const client: ConnectedClient = {
-      userId,
+      userId: null,
       socket,
       channels: new Set(),
-      alive: true
+      alive: true,
+      authenticationTimer: setTimeout(() => socket.close(4401, "Authentication required"), AUTHENTICATION_TIMEOUT_MS)
     };
+    client.authenticationTimer.unref?.();
     clients.add(client);
-    send(client, { type: "ready", userId });
 
     socket.on("pong", () => {
       client.alive = true;
@@ -132,16 +130,47 @@ export function attachTradingWebSocket(
         });
         return;
       }
-      for (const channel of parsed.data.channels) {
-        client.channels.add(channel);
+      if (client.userId === null) {
+        if (parsed.data.type !== "authenticate") {
+          send(client, { type: "error", code: "AUTHENTICATION_REQUIRED", message: "Authenticate before subscribing" });
+          socket.close(4401, "Authentication required");
+          return;
+        }
+        try {
+          const payload = jwt.verify(parsed.data.token, secret);
+          const claims = typeof payload === "string" ? null : ClaimsSchema.safeParse(payload);
+          if (claims === null || !claims.success) {
+            send(client, { type: "error", code: "INVALID_TOKEN", message: "The WebSocket token is invalid or expired" });
+            socket.close(4401, "Invalid token");
+            return;
+          }
+          client.userId = claims.data.sub;
+          clearTimeout(client.authenticationTimer);
+          send(client, { type: "ready", userId: client.userId });
+        } catch {
+          send(client, { type: "error", code: "INVALID_TOKEN", message: "The WebSocket token is invalid or expired" });
+          socket.close(4401, "Invalid token");
+        }
+        return;
       }
-      send(client, { type: "subscribed", channels: parsed.data.channels });
+      if (parsed.data.type === "authenticate") {
+        send(client, { type: "error", code: "ALREADY_AUTHENTICATED", message: "This connection is already authenticated" });
+        return;
+      }
+      if (parsed.data.type === "subscribe") {
+        for (const channel of parsed.data.channels) client.channels.add(channel);
+      } else {
+        for (const channel of parsed.data.channels) client.channels.delete(channel);
+      }
+      send(client, { type: "subscribed", channels: [...client.channels] });
     });
     socket.on("close", () => {
+      clearTimeout(client.authenticationTimer);
+      client.channels.clear();
       clients.delete(client);
     });
     socket.on("error", (error) => {
-      logger.warn({ err: error, userId }, "Trading WebSocket connection error");
+      logger.warn({ err: error, userId: client.userId }, "Trading WebSocket connection error");
     });
   });
 
@@ -197,7 +226,7 @@ export function attachTradingWebSocket(
           ? event.makerFeePaise
           : event.takerFeePaise;
         for (const client of clients) {
-          if (client.userId === owner.user_id && client.channels.has("portfolio")) {
+      if (client.userId === owner.user_id && client.channels.has("portfolio")) {
             send(client, {
               type: "portfolio.update",
               data: {
@@ -218,9 +247,19 @@ export function attachTradingWebSocket(
     });
   };
 
+  const onWatchlistAlert = (event: Parameters<typeof eventBus.emit<"watchlistAlert">>[1]): void => {
+    const { userId, ...alert } = event;
+    for (const client of clients) {
+      if (client.userId === userId && client.channels.has("alerts")) {
+        send(client, { type: "watchlist.alert.triggered", data: alert });
+      }
+    }
+  };
+
   eventBus.on("quote", onQuote);
   eventBus.on("order", onOrder);
   eventBus.on("fill", onFill);
+  eventBus.on("watchlistAlert", onWatchlistAlert);
   server.on("upgrade", handleUpgrade);
 
   const heartbeat = setInterval(() => {
@@ -242,6 +281,7 @@ export function attachTradingWebSocket(
     eventBus.off("quote", onQuote);
     eventBus.off("order", onOrder);
     eventBus.off("fill", onFill);
+    eventBus.off("watchlistAlert", onWatchlistAlert);
     for (const client of clients) {
       client.socket.close(1001, "Server shutting down");
     }

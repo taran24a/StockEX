@@ -9,6 +9,7 @@ import { RoleRoute } from "./components/routes/RoleRoute";
 import { ErrorBoundary, Spinner } from "./components/ui";
 import { TradeWiseLogo } from "./components/TradeWiseLogo";
 import { LandingPage } from "./LandingPage";
+import { GoogleAuthCallback } from "./GoogleAuthCallback";
 import { WorkspaceLayout } from "./WorkspaceLayout";
 
 const AdminPage = lazy(() => import("./Admin").then((module) => ({ default: module.AdminPage })));
@@ -49,7 +50,7 @@ function getReturnPath(state: unknown): string {
 }
 
 function AuthPage({ mode }: { mode: "login" | "register" }) {
-  const { user, ready, error, signIn, signInWithGoogle, register } = useAuth();
+  const { user, ready, error, signIn, register } = useAuth();
   const navigate = useNavigate();
   const location = useLocation();
   const returnPath = getReturnPath(location.state);
@@ -72,11 +73,6 @@ function AuthPage({ mode }: { mode: "login" | "register" }) {
     navigate("/app/dashboard", { replace: true });
   }
 
-  async function handleGoogleSignIn(credential: string): Promise<void> {
-    await signInWithGoogle(credential);
-    navigate(mode === "login" ? returnPath : "/app/dashboard", { replace: true });
-  }
-
   return (
     <main className="auth-page">
       <div className="auth-layout">
@@ -91,7 +87,6 @@ function AuthPage({ mode }: { mode: "login" | "register" }) {
               initialMode={mode}
               onLogin={handleLogin}
               onRegister={handleRegister}
-              onGoogleSignIn={handleGoogleSignIn}
               showModeToggle={false}
             />
             <p className="auth-switch">
@@ -159,6 +154,7 @@ function ApplicationRoutes() {
         <Route element={<LandingPage />} path="/" />
         <Route element={<AuthPage mode="login" />} path="/login" />
         <Route element={<AuthPage mode="register" />} path="/register" />
+        <Route element={<GoogleAuthCallback />} path="/auth/google/callback" />
         <Route
           element={<ProtectedRoute><WorkspaceLayout /></ProtectedRoute>}
           path="/app/*"

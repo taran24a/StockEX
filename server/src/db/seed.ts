@@ -3,9 +3,11 @@ import { randomUUID } from "node:crypto";
 import { createDatabasePool } from "./pool.js";
 import { withTransaction } from "./transaction.js";
 import { loadEnvironment } from "../config/index.js";
+import { assertSeedAllowed } from "./seed-guard.js";
 import { marketInstruments } from "../feed/market.js";
 
 const environment = loadEnvironment();
+assertSeedAllowed(environment.NODE_ENV);
 const pool = createDatabasePool(environment);
 const seedUsers = [
   { email: "demo@tradewise.dev", displayName: "TradeWise Demo", password: "Demo@1234", role: "user" },

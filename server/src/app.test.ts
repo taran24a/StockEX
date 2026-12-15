@@ -90,6 +90,21 @@ describe("GET /api/v1/health", () => {
       expect(JSON.stringify(response.body)).not.toContain("connection refused");
       expect(JSON.stringify(response.body)).not.toContain("test-password");
     });
+
+    it("uses only the explicitly configured trusted proxy hop count", () => {
+      const trustedEnvironment = loadEnvironment({
+        DATABASE_URL: "postgres://test-user:test-password@localhost:5432/tradewise",
+        JWT_SECRET: "test-secret-that-is-long-enough-for-this-suite",
+        TRUST_PROXY_HOPS: "1"
+      });
+      const healthApp = createApp({
+        pool: { query: vi.fn() } as unknown as Pool,
+        environment: trustedEnvironment,
+        objectStorage
+      });
+
+      expect(healthApp.get("trust proxy")).toBe(1);
+    });
   });
 
   it("returns a response matching the shared health contract", async () => {
@@ -100,6 +115,7 @@ describe("GET /api/v1/health", () => {
     expect(HealthResponseSchema.parse(response.body)).toEqual({ status: "ok" });
     expect(response.headers["x-request-id"]).toMatch(/^[0-9a-f-]{36}$/);
     expect(response.headers["x-content-type-options"]).toBe("nosniff");
+    expect(response.headers["strict-transport-security"]).toContain("max-age=31536000");
   });
 
   it("returns a shared error response for unknown routes", async () => {

@@ -1,8 +1,12 @@
 import {
+  AiOrderExplainResponseSchema,
+  OrderInvestigationResponseSchema,
   OrderReplayResponseSchema,
-  OrderTimelineResponseSchema,
   OrdersQuerySchema,
   PaginatedOrdersResponseSchema,
+  type OrderInvestigationEventCategory,
+  type OrderInvestigationResponse,
+  type OrderInvestigationStage,
   type OrderResponse,
   type OrderStatus
 } from "@tradewise/shared";
@@ -43,41 +47,214 @@ function readPage(params: URLSearchParams): number {
   return Number.isSafeInteger(page) && page >= 0 ? page : 0;
 }
 
-function OrderTimeline({ orderId }: { orderId: string }) {
+const stageStatusText: Record<OrderInvestigationStage["status"], string> = {
+  passed: "Passed",
+  failed: "Failed",
+  pending: "In progress",
+  skipped: "Skipped",
+  system: "System",
+  not_recorded: "Not recorded"
+};
+
+const categoryLabels: Record<OrderInvestigationEventCategory, string> = {
+  validation: "Validation",
+  risk: "Risk",
+  lifecycle: "Lifecycle",
+  matching: "Matching",
+  fill: "Fills",
+  cancellation: "Cancellation",
+  rejection: "Rejection"
+};
+
+const ledgerLabels: Record<string, string> = {
+  reserve: "Cash reserved",
+  release: "Reservation released",
+  trade_debit: "Purchase debit",
+  trade_credit: "Sale credit",
+  fee: "Trading fee"
+};
+
+function formatSignedPaise(paise: number): string {
+  if (paise === 0) return formatPaise(0);
+  return paise > 0 ? `+${formatPaise(paise)}` : `−${formatPaise(-paise)}`;
+}
+
+function formatTime(iso: string): string {
+  return new Date(iso).toLocaleString();
+}
+
+function DecisionStages({ stages }: { stages: OrderInvestigationStage[] }) {
+  return (
+    <ol aria-label="Order decision stages" className="orders-stages">
+      {stages.map((stage) => (
+        <li className={`orders-stage is-${stage.status}`} key={stage.key}>
+          <span aria-hidden="true" className="orders-stage-marker" />
+          <div>
+            <div className="orders-stage-heading">
+              <h4>{stage.label}</h4>
+              <span className="orders-stage-status">{stageStatusText[stage.status]}</span>
+            </div>
+            <p>{stage.detail}</p>
+            {stage.at !== null && <time dateTime={stage.at}>{formatTime(stage.at)}</time>}
+          </div>
+        </li>
+      ))}
+    </ol>
+  );
+}
+
+function EventLog({ events }: { events: OrderInvestigationResponse["events"] }) {
+  const [category, setCategory] = useState<OrderInvestigationEventCategory | "all">("all");
+  if (events.length === 0) {
+    return <p className="orders-panel-message">No events were recorded for this order.</p>;
+  }
+  const categories = [...new Set(events.map((event) => event.category))];
+  const visible = category === "all" ? events : events.filter((event) => event.category === category);
+  return (
+    <>
+      <div aria-label="Filter events by category" className="orders-event-filters" role="group">
+        <button aria-pressed={category === "all"} onClick={() => setCategory("all")} type="button">All ({events.length})</button>
+        {categories.map((item) => (
+          <button aria-pressed={category === item} key={item} onClick={() => setCategory(item)} type="button">
+            {categoryLabels[item]} ({events.filter((event) => event.category === item).length})
+          </button>
+        ))}
+      </div>
+      <ol aria-label="Order event timeline" className="orders-timeline">
+        {visible.map((event) => (
+          <li key={event.id}>
+            <span aria-hidden="true" className={`orders-timeline-marker is-${event.category}`} />
+            <div>
+              <h3>#{event.sequenceNumber} · {event.eventType.replaceAll("_", " ")}</h3>
+              <p>{event.message}</p>
+              <time dateTime={event.createdAt}>{formatTime(event.createdAt)}</time>
+              <details className="orders-event-payload">
+                <summary>Recorded data</summary>
+                <pre>{JSON.stringify(event.payload, null, 2)}</pre>
+                {event.requestId !== null && <p>Request {event.requestId}</p>}
+              </details>
+            </div>
+          </li>
+        ))}
+      </ol>
+    </>
+  );
+}
+
+function FillsTable({ fills }: { fills: OrderInvestigationResponse["fills"] }) {
+  if (fills.length === 0) {
+    return <p className="orders-panel-message">No fills: no shares changed hands for this order.</p>;
+  }
+  return (
+    <div aria-label="Scrollable fills table" className="orders-mini-table-wrap" role="region" tabIndex={0}>
+      <table className="orders-mini-table">
+        <thead><tr><th>#</th><th>Role</th><th>Qty</th><th>Price</th><th>Notional</th><th>Fee</th><th>Executed</th></tr></thead>
+        <tbody>
+          {fills.map((fill) => (
+            <tr key={fill.id}>
+              <td>{fill.executionSequence}</td>
+              <td>{fill.role === "taker" ? "Taker" : "Maker"}</td>
+              <td>{fill.quantity.toLocaleString("en-IN")}</td>
+              <td>{formatPaise(fill.pricePaise)}</td>
+              <td>{formatPaise(fill.notionalPaise)}</td>
+              <td>{fill.feePaise === null ? "—" : formatPaise(fill.feePaise)}</td>
+              <td><time dateTime={fill.executedAt}>{formatTime(fill.executedAt)}</time></td>
+            </tr>
+          ))}
+        </tbody>
+      </table>
+    </div>
+  );
+}
+
+function LedgerTable({ ledger }: { ledger: OrderInvestigationResponse["ledger"] }) {
+  if (ledger.length === 0) {
+    return <p className="orders-panel-message">No ledger entries are linked to this order.</p>;
+  }
+  return (
+    <div aria-label="Scrollable ledger table" className="orders-mini-table-wrap" role="region" tabIndex={0}>
+      <table className="orders-mini-table">
+        <thead><tr><th>Entry</th><th>Amount</th><th>Cash after</th><th>Realised P&amp;L</th><th>Recorded</th></tr></thead>
+        <tbody>
+          {ledger.map((entry) => (
+            <tr key={entry.id}>
+              <td>{ledgerLabels[entry.entryType] ?? entry.entryType}</td>
+              <td className={entry.amountPaise < 0 ? "orders-sell" : "orders-buy"}>{formatSignedPaise(entry.amountPaise)}</td>
+              <td>{formatPaise(entry.balanceAfterPaise)}</td>
+              <td>{entry.realizedPnlPaise === 0 ? "—" : formatSignedPaise(entry.realizedPnlPaise)}</td>
+              <td><time dateTime={entry.createdAt}>{formatTime(entry.createdAt)}</time></td>
+            </tr>
+          ))}
+        </tbody>
+      </table>
+    </div>
+  );
+}
+
+function ImpactSummary({ investigation }: { investigation: OrderInvestigationResponse }) {
+  const { impact, order } = investigation;
+  return (
+    <dl aria-label="Portfolio impact figures" className="orders-impact">
+      <div><dt>Cash change</dt><dd>{formatSignedPaise(impact.cashChangePaise)}</dd></div>
+      <div><dt>Shares</dt><dd>{impact.sharesChange > 0 ? "+" : ""}{impact.sharesChange.toLocaleString("en-IN")} {order.symbol}</dd></div>
+      <div><dt>Fees paid</dt><dd>{formatPaise(impact.feesPaise)}</dd></div>
+      <div><dt>Reservation still held</dt><dd>{formatPaise(impact.reservedChangePaise)}</dd></div>
+      <div><dt>Realised P&amp;L</dt><dd>{formatSignedPaise(impact.realizedPnlPaise)}</dd></div>
+      <div><dt>Average fill</dt><dd>{order.averageFillPricePaise === null ? "—" : formatPaise(order.averageFillPricePaise)}</dd></div>
+    </dl>
+  );
+}
+
+export function OrderInvestigation({ orderId }: { orderId: string }) {
   const { token } = useAuth();
-  const timeline = useQuery({
-    queryKey: ["orders", orderId, "timeline"],
+  const investigation = useQuery({
+    queryKey: ["orders", orderId, "investigation"],
     queryFn: () => apiRequest(
-      `/api/v1/orders/${encodeURIComponent(orderId)}/timeline`,
-      OrderTimelineResponseSchema,
+      `/api/v1/orders/${encodeURIComponent(orderId)}/investigation`,
+      OrderInvestigationResponseSchema,
       token ?? undefined
     ),
     enabled: token !== null
   });
 
-  if (timeline.isPending) return <p className="orders-panel-message" role="status">Loading order timeline…</p>;
-  if (timeline.error instanceof Error) {
-    return <p className="orders-panel-message is-error" role="alert">Order timeline could not be loaded: {timeline.error.message}</p>;
+  if (investigation.isPending) return <p className="orders-panel-message" role="status">Loading order investigation…</p>;
+  if (investigation.error instanceof Error) {
+    return <p className="orders-panel-message is-error" role="alert">Order investigation could not be loaded: {investigation.error.message}</p>;
   }
-  if (timeline.data === undefined) {
-    return <p className="orders-panel-message is-error" role="alert">Order timeline could not be loaded.</p>;
+  const data = investigation.data;
+  if (data === undefined) {
+    return <p className="orders-panel-message is-error" role="alert">Order investigation could not be loaded.</p>;
   }
-  if (timeline.data.events.length === 0) {
-    return <p className="orders-panel-message">No explainable events were recorded for this order.</p>;
-  }
+  const reasonText = data.order.cancelReasonText ?? data.order.cancelReason;
   return (
-    <ol aria-label="Order event timeline" className="orders-timeline">
-      {timeline.data.events.map((event) => (
-        <li key={event.id}>
-          <span aria-hidden="true" className="orders-timeline-marker" />
-          <div>
-            <h3>{event.eventType.replaceAll("_", " ")}</h3>
-            <p>{event.message}</p>
-            <time dateTime={event.createdAt}>{new Date(event.createdAt).toLocaleString()}</time>
-          </div>
-        </li>
-      ))}
-    </ol>
+    <>
+      {reasonText !== null && (data.order.status === "cancelled" || data.order.status === "rejected") && (
+        <p className="orders-reason" role="note">
+          <strong>{data.order.status === "rejected" ? "Rejection reason" : "Cancellation reason"}:</strong> {reasonText}
+        </p>
+      )}
+      {data.viewer === "admin" && <p className="orders-reason" role="note">Viewing another account's order as an administrator.</p>}
+      <section aria-labelledby="order-stages-heading">
+        <h3 className="orders-section-title" id="order-stages-heading">Decision trail</h3>
+        <DecisionStages stages={data.stages} />
+      </section>
+      <section aria-labelledby="order-impact-heading">
+        <h3 className="orders-section-title" id="order-impact-heading">Portfolio impact</h3>
+        <ImpactSummary investigation={data} />
+      </section>
+      <section aria-labelledby="order-fills-heading">
+        <h3 className="orders-section-title" id="order-fills-heading">Fills</h3>
+        <FillsTable fills={data.fills} />
+      </section>
+      <section aria-labelledby="order-ledger-heading">
+        <h3 className="orders-section-title" id="order-ledger-heading">Ledger entries</h3>
+        <LedgerTable ledger={data.ledger} />
+      </section>
+      <section aria-labelledby="order-timeline-heading">
+        <h3 className="orders-section-title" id="order-timeline-heading">Recorded events</h3>
+        <EventLog events={data.events} />
+      </section>
+    </>
   );
 }
 
@@ -192,14 +369,46 @@ function OrderDetails({ order }: { order: OrderResponse }) {
         <div><dt>Quantity</dt><dd>{order.quantity.toLocaleString("en-IN")}</dd></div>
         <div><dt>Filled</dt><dd>{order.filledQuantity.toLocaleString("en-IN")}</dd></div>
         {order.limitPricePaise !== null && <div><dt>Limit price</dt><dd>{formatPaise(order.limitPricePaise)}</dd></div>}
+        <div><dt>Placed</dt><dd><time dateTime={order.createdAt}>{formatTime(order.createdAt)}</time></dd></div>
+        <div><dt>Order ID</dt><dd className="orders-id">{order.id}</dd></div>
       </dl>
-      <section aria-labelledby="order-timeline-heading">
-        <h3 className="orders-section-title" id="order-timeline-heading">Explainable timeline</h3>
-        <OrderTimeline orderId={order.id} />
-      </section>
+      {order.status === "rejected" && <OrderRejectionAssistant orderId={order.id} />}
+      <OrderInvestigation orderId={order.id} />
       <ReplayPanel key={order.id} orderId={order.id} />
     </div>
   );
+}
+
+function OrderRejectionAssistant({ orderId }: { orderId: string }) {
+  const { token } = useAuth();
+  const explanation = useMutation({
+    mutationFn: () => apiRequest("/api/ai/order-explain", AiOrderExplainResponseSchema, token ?? undefined, {
+      method: "POST",
+      body: JSON.stringify({ orderId })
+    })
+  });
+  return <section aria-labelledby="order-rejection-assistant-heading" className="orders-rejection-assistant">
+    <div><h3 id="order-rejection-assistant-heading">Explain this rejection</h3>
+      <p>Explanation uses the recorded risk decision and a current account-metrics snapshot.</p>
+    </div>
+    <p className="orders-rejection-disclaimer">Educational only. This explanation does not change the decision, recommend a trade, or provide financial advice.</p>
+    {explanation.error instanceof Error && <p role="alert">Rejection explanation could not be loaded: {explanation.error.message}</p>}
+    {explanation.data !== undefined ? <div aria-live="polite">
+      <p>{explanation.data.explanation}</p>
+      <ul>{explanation.data.highlights.map((item, index) => <li key={`${index}-${item}`}>{item}</li>)}</ul>
+      <dl className="orders-rejection-metrics">
+        <div><dt>Current equity</dt><dd>{formatPaise(explanation.data.metrics.totalEquityPaise)}</dd></div>
+        <div><dt>Realized P&amp;L</dt><dd>{formatSignedPaise(explanation.data.metrics.realizedPnlPaise)}</dd></div>
+        <div><dt>Unrealized P&amp;L</dt><dd>{formatSignedPaise(explanation.data.metrics.unrealizedPnlPaise)}</dd></div>
+        <div><dt>Rule at rejection</dt><dd>{explanation.data.rejection.rule.replaceAll("_", " ")}</dd></div>
+      </dl>
+      <p className="orders-rejection-disclaimer">{explanation.data.disclaimer} {explanation.data.source === "template" ? "Deterministic explanation" : "Local model explanation"}.</p>
+    </div> : explanation.isPending ? <p role="status">Preparing explanation from recorded order and account data…</p> :
+      explanation.error === null && <p>Request an explanation of the recorded rejection and portfolio figures.</p>}
+    <button disabled={token === null || explanation.isPending} onClick={() => explanation.mutate()} type="button">
+      {explanation.isPending ? "Explaining…" : explanation.data === undefined ? "Explain rejection" : "Refresh explanation"}
+    </button>
+  </section>;
 }
 
 export function OrdersPage() {
@@ -349,7 +558,7 @@ export function OrdersPage() {
               totalCount={pagination.total}
             />
           )}
-          <p className="orders-table-hint">Select an order row to open its event timeline and replay.</p>
+          <p className="orders-table-hint">Select an order row to investigate its decision trail, fills, ledger effects and replay.</p>
         </section>
       )}
 

@@ -21,6 +21,7 @@ import { apiRequest } from "./api";
 import { useAuth } from "./auth";
 import { TradeWiseLogo } from "./components/TradeWiseLogo";
 import { formatPaise } from "./format";
+import { OrderInvestigation } from "./Orders";
 
 const pageSize = 20;
 
@@ -225,6 +226,39 @@ function ImportPanel({ token }: { token: string }) {
   );
 }
 
+const uuidPattern = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+
+function OrderInvestigationPanel() {
+  const [draft, setDraft] = useState("");
+  const [orderId, setOrderId] = useState<string | null>(null);
+  const [error, setError] = useState<string | null>(null);
+
+  function submit(event: FormEvent<HTMLFormElement>): void {
+    event.preventDefault();
+    const value = draft.trim();
+    if (!uuidPattern.test(value)) {
+      setError("Enter a valid order ID (UUID).");
+      setOrderId(null);
+      return;
+    }
+    setError(null);
+    setOrderId(value.toLowerCase());
+  }
+
+  return (
+    <section aria-labelledby="admin-investigation-heading" className="admin-section">
+      <div className="admin-section-heading"><div><p className="admin-eyebrow">Order support</p><h2 id="admin-investigation-heading">Investigate an order</h2></div></div>
+      <p className="admin-helper">Look up any account's order to see its decision trail, fills and ledger effects. Order IDs appear as the aggregate ID of order events in the audit log.</p>
+      <form className="admin-filter-form" onSubmit={submit}>
+        <label>Order ID<input onChange={(event) => setDraft(event.target.value)} value={draft} /></label>
+        <button className="admin-secondary-button" type="submit">Investigate</button>
+      </form>
+      {error !== null && <AdminMessage error>{error}</AdminMessage>}
+      {orderId !== null && <div className="orders-detail-content admin-investigation"><OrderInvestigation key={orderId} orderId={orderId} /></div>}
+    </section>
+  );
+}
+
 function AuditPanel({ token }: { token: string }) {
   const [offset, setOffset] = useState(0);
   const [aggregateType, setAggregateType] = useState("");
@@ -419,6 +453,7 @@ export function AdminPage() {
       <UsersPanel token={token} userId={user.id} />
       <ImportPanel token={token} />
       <LandingContentPanel token={token} />
+      <OrderInvestigationPanel />
       <AuditPanel token={token} />
     </main>
   );

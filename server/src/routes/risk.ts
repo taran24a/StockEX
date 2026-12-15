@@ -1,5 +1,6 @@
 import { Router } from "express";
 import {
+  RiskGuardianResponseSchema,
   RiskAlertsResponseSchema,
   RiskAlertSchema,
   RiskAlertReadRequestSchema,
@@ -17,22 +18,21 @@ import { validateBody, validateParams, validateQuery, validatedBody, validatedPa
 import { authenticate } from "../middleware/authenticate.js";
 import { BadRequestError, NotFoundError } from "../services/errors.js";
 import {
-  DEFAULT_PRE_TRADE_RISK_RULES,
   evaluatePreTradeRisk,
   findRiskWarnings,
   type ExistingRiskHolding
 } from "../services/pre-trade-risk.js";
+import {
+  ensureRiskRules,
+  evaluateAccountRisk,
+  loadGuardianContext,
+  RISK_RULE_COLUMNS,
+  type RiskRulesRecord
+} from "../services/risk-guardian-data.js";
+import { guardianRulesFromRow } from "../services/risk-guardian.js";
 import { z } from "zod";
 
-interface RiskRulesRow {
-  id: string;
-  account_id: string;
-  max_order_notional: string | number;
-  max_concentration_pct: string | number;
-  max_sector_concentration_pct: string | number;
-  created_at: Date;
-  updated_at: Date;
-}
+type RiskRulesRow = RiskRulesRecord;
 
 interface HoldingRow {
   symbol: string;
@@ -65,6 +65,9 @@ function mapRules(row: RiskRulesRow) {
     maxOrderNotionalPaise: databaseInteger(row.max_order_notional, "maximum order notional"),
     maxSingleStockConcentrationPct: Number(row.max_concentration_pct),
     maxSectorConcentrationPct: Number(row.max_sector_concentration_pct),
+    maxPositionQuantity: row.max_position_quantity === null ? null : databaseInteger(row.max_position_quantity, "maximum position quantity"),
+    maxDailyLossPaise: row.max_daily_loss === null ? null : databaseInteger(row.max_daily_loss, "maximum daily loss"),
+    maxDrawdownPct: row.max_drawdown_pct === null ? null : Number(row.max_drawdown_pct),
     createdAt: row.created_at.toISOString(),
     updatedAt: row.updated_at.toISOString()
   });
@@ -79,26 +82,8 @@ async function getAccountId(pool: Pool, userId: string): Promise<string> {
   return accountId;
 }
 
-async function ensureRules(pool: Pool, accountId: string): Promise<RiskRulesRow> {
-  const result = await pool.query<RiskRulesRow>(
-    `INSERT INTO risk_rules
-       (account_id, max_order_notional, max_concentration_pct, max_sector_concentration_pct)
-     VALUES ($1, $2, $3, $4)
-     ON CONFLICT (account_id) DO UPDATE SET account_id = EXCLUDED.account_id
-     RETURNING id, account_id, max_order_notional, max_concentration_pct,
-               max_sector_concentration_pct, created_at, updated_at`,
-    [
-      accountId,
-      DEFAULT_PRE_TRADE_RISK_RULES.maxOrderNotionalPaise,
-      DEFAULT_PRE_TRADE_RISK_RULES.maxSingleStockConcentrationPct,
-      DEFAULT_PRE_TRADE_RISK_RULES.maxSectorConcentrationPct
-    ]
-  );
-  const row = result.rows[0];
-  if (row === undefined) {
-    throw new Error("Risk rules could not be loaded");
-  }
-  return row;
+function ensureRules(pool: Pool, accountId: string): Promise<RiskRulesRow> {
+  return ensureRiskRules(pool, accountId);
 }
 
 export function createRiskRouter(pool: Pool, secret: string): Router {
@@ -113,22 +98,32 @@ export function createRiskRouter(pool: Pool, secret: string): Router {
   router.put("/rules", requireAuth, validateBody(RiskRulesInputSchema), async (request, response) => {
     const input = validatedBody<RiskRulesInput>(response);
     const accountId = await getAccountId(pool, request.auth!.id);
+    // Optional limits: a field left out keeps its saved value, null clears it.
     const result = await pool.query<RiskRulesRow>(
       `INSERT INTO risk_rules
-         (account_id, max_order_notional, max_concentration_pct, max_sector_concentration_pct)
-       VALUES ($1, $2, $3, $4)
+         (account_id, max_order_notional, max_concentration_pct, max_sector_concentration_pct,
+          max_position_quantity, max_daily_loss, max_drawdown_pct)
+       VALUES ($1, $2, $3, $4, $5, $6, $7)
        ON CONFLICT (account_id) DO UPDATE
        SET max_order_notional = EXCLUDED.max_order_notional,
            max_concentration_pct = EXCLUDED.max_concentration_pct,
            max_sector_concentration_pct = EXCLUDED.max_sector_concentration_pct,
+           max_position_quantity = CASE WHEN $8::boolean THEN EXCLUDED.max_position_quantity ELSE risk_rules.max_position_quantity END,
+           max_daily_loss = CASE WHEN $9::boolean THEN EXCLUDED.max_daily_loss ELSE risk_rules.max_daily_loss END,
+           max_drawdown_pct = CASE WHEN $10::boolean THEN EXCLUDED.max_drawdown_pct ELSE risk_rules.max_drawdown_pct END,
            updated_at = now()
-       RETURNING id, account_id, max_order_notional, max_concentration_pct,
-                 max_sector_concentration_pct, created_at, updated_at`,
+       RETURNING ${RISK_RULE_COLUMNS}`,
       [
         accountId,
         input.maxOrderNotionalPaise,
         input.maxSingleStockConcentrationPct,
-        input.maxSectorConcentrationPct
+        input.maxSectorConcentrationPct,
+        input.maxPositionQuantity ?? null,
+        input.maxDailyLossPaise ?? null,
+        input.maxDrawdownPct ?? null,
+        input.maxPositionQuantity !== undefined,
+        input.maxDailyLossPaise !== undefined,
+        input.maxDrawdownPct !== undefined
       ]
     );
     const row = result.rows[0];
@@ -192,19 +187,22 @@ export function createRiskRouter(pool: Pool, secret: string): Router {
       exposure + (input.side === "buy" ? orderNotionalPaise : -orderNotionalPaise)
     );
     const asPct = (exposure: number) => totalEquityPaise === 0 ? 0 : exposure / totalEquityPaise * 100;
-    const rules = mapRules(rulesRow);
+    const guardianRules = guardianRulesFromRow(rulesRow, databaseInteger);
+    // Same rule as order placement: guardian figures are loaded only for buys when a guardian limit is set.
+    const context = input.side === "buy" &&
+      (guardianRules.maxPositionQuantity !== null || guardianRules.maxDailyLossPaise !== null || guardianRules.maxDrawdownPct !== null)
+      ? await loadGuardianContext(pool, accountId, input.symbol, totalEquityPaise)
+      : {};
     const rejection = evaluatePreTradeRisk({
       symbol: input.symbol,
       sector: instrument.sector,
       side: input.side,
       orderNotionalPaise,
       totalEquityPaise,
-      holdings
-    }, {
-      maxOrderNotionalPaise: rules.maxOrderNotionalPaise,
-      maxSingleStockConcentrationPct: rules.maxSingleStockConcentrationPct,
-      maxSectorConcentrationPct: rules.maxSectorConcentrationPct
-    });
+      holdings,
+      quantity: input.quantity,
+      ...context
+    }, guardianRules);
     response.json(RiskPreviewResponseSchema.parse({
       symbol: input.symbol,
       sector: instrument.sector,
@@ -218,6 +216,22 @@ export function createRiskRouter(pool: Pool, secret: string): Router {
       currentSectorPct: asPct(sectorExposure),
       projectedSectorPct: asPct(projectedExposure(sectorExposure)),
       rejection: rejection?.message ?? null
+    }));
+  });
+
+  // Full guardian report: concentration, sector exposure, diversification, position limits, buying power,
+  // daily loss and drawdown, plus explainable recommendations. Findings are recorded as risk alerts.
+  router.get("/guardian", requireAuth, async (request, response) => {
+    const accountId = await getAccountId(pool, request.auth!.id);
+    const now = new Date();
+    const { report, rules, day } = await evaluateAccountRisk(pool, accountId, now, { record: true });
+    const { findings, ...visible } = report;
+    void findings;
+    response.json(RiskGuardianResponseSchema.parse({
+      ...visible,
+      asOf: now.toISOString(),
+      tradingDay: day,
+      rules: mapRules(rules)
     }));
   });
 

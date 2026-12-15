@@ -4,6 +4,8 @@ import {
   CandlesQuerySchema,
   CandlesResponseSchema,
   MarketDepthResponseSchema,
+  MarketRecentTradesQuerySchema,
+  MarketRecentTradesResponseSchema,
   MarketInstrumentsResponseSchema,
   InstrumentSchema,
   MarketInstrumentResponseSchema,
@@ -14,6 +16,7 @@ import type { CandlesQuery } from "@tradewise/shared";
 import type { Pool } from "pg";
 import { databaseInteger } from "../db/values.js";
 import { validateParams, validateQuery, validatedParams, validatedQuery } from "../http-validation.js";
+import { authenticate } from "../middleware/authenticate.js";
 import { fetchMarketPrices } from "../market/feed-client.js";
 import { fetchGrowwCandles, type GrowwCandleInterval } from "../feed/groww-client.js";
 import { quoteCache } from "../market/quote-cache.js";
@@ -63,13 +66,23 @@ interface MarketDepthRow {
   order_count: string | number;
 }
 
+interface MarketRecentTradeRow {
+  id: string;
+  price_paise: string | number;
+  quantity: string | number;
+  aggressor_side: "buy" | "sell";
+  executed_at: Date;
+}
+
 export function createMarketRouter(
   pool: Pool,
   feedUrl: string,
   marketDataProvider: "synthetic" | "groww" = "synthetic",
-  growwAccessToken = ""
+  growwAccessToken = "",
+  jwtSecret = ""
 ): Router {
   const router = Router();
+  const requireAuth = authenticate(jwtSecret);
 
   router.get("/instruments", async (_request, response) => {
     let quotes = quoteCache.getAll();
@@ -214,6 +227,37 @@ export function createMarketRouter(
       asks: levels.filter((level) => level.side === "sell").sort((a, b) => a.pricePaise - b.pricePaise)
     }));
   });
+
+  router.get(
+    "/:symbol/trades",
+    requireAuth,
+    validateParams(SymbolParamsSchema),
+    validateQuery(MarketRecentTradesQuerySchema),
+    async (_request, response) => {
+      const { symbol } = validatedParams<z.infer<typeof SymbolParamsSchema>>(response);
+      const { limit } = validatedQuery<z.infer<typeof MarketRecentTradesQuerySchema>>(response);
+      const result = await pool.query<MarketRecentTradeRow>(
+        `SELECT fill.id, fill.price AS price_paise, fill.quantity,
+                aggressor.side AS aggressor_side, fill.executed_at
+         FROM fills AS fill
+         JOIN orders AS aggressor ON aggressor.id = fill.order_id
+         JOIN instruments ON instruments.id = aggressor.instrument_id
+         WHERE instruments.symbol = $1
+         ORDER BY fill.executed_at DESC, fill.id DESC
+         LIMIT $2`,
+        [symbol, limit]
+      );
+      response.json(MarketRecentTradesResponseSchema.parse({
+        trades: result.rows.map((row) => ({
+          id: row.id,
+          pricePaise: databaseInteger(row.price_paise, "trade price"),
+          quantity: databaseInteger(row.quantity, "trade quantity"),
+          aggressorSide: row.aggressor_side,
+          executedAt: row.executed_at.toISOString()
+        }))
+      }));
+    }
+  );
 
   router.get("/:symbol", validateParams(SymbolParamsSchema), async (_request, response) => {
     const { symbol } = validatedParams<z.infer<typeof SymbolParamsSchema>>(response);

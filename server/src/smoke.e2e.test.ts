@@ -66,6 +66,14 @@ smokeSuite("API trade-flow smoke test", () => {
     );
     originalInstrumentPrice = originalInstrument.rows[0]?.last_price;
     expect(originalInstrumentPrice).toBeDefined();
+    // The bot never quotes into a locked market, so a resting user bid at or above its ask (100100)
+    // would make this test wait forever. Fail fast with the reason instead.
+    const blockingBids = await pool.query<{ count: string }>(
+      `SELECT COUNT(*)::text AS count FROM orders JOIN users ON users.id = orders.user_id
+       WHERE orders.symbol = 'ALFA' AND orders.side = 'buy' AND orders.limit_price >= 100100
+         AND orders.status IN ('open', 'partially_filled') AND users.email <> 'liquidity-bot@tradewise.internal'`
+    );
+    expect(blockingBids.rows[0]?.count, "ALFA has a resting user bid at or above the market-maker ask").toBe("0");
     await pool.query("UPDATE instruments SET last_price = 100000 WHERE symbol = 'ALFA'");
     stopMarketMaker = startMarketMaker(pool, 250);
     await vi.waitFor(async () => {
@@ -74,7 +82,7 @@ smokeSuite("API trade-flow smoke test", () => {
          FROM orders
          JOIN users ON users.id = orders.user_id
          WHERE users.email = 'liquidity-bot@tradewise.internal'
-           AND orders.symbol = 'ALFA' AND orders.side = 'sell'
+           AND orders.symbol = 'ALFA' AND orders.side = 'sell' AND orders.limit_price = 100100
            AND orders.status IN ('open', 'partially_filled')`
       );
       expect(Number(makerOrder.rows[0]?.count ?? 0)).toBeGreaterThan(0);
@@ -83,6 +91,7 @@ smokeSuite("API trade-flow smoke test", () => {
     const email = `smoke-${randomUUID()}@tradewise.test`;
     const password = "Smoke-test-password-123!";
     let userId: string | undefined;
+    let outsiderId: string | undefined;
     try {
       const registration = await request(app)
         .post("/api/v1/auth/register")
@@ -118,13 +127,64 @@ smokeSuite("API trade-flow smoke test", () => {
           limitPricePaise: 120_000
         });
       expect(order.status).toBe(201);
-      expect(order.body).toMatchObject({ status: "partially_filled", filledQuantity: 100 });
+      expect(order.body.order).toMatchObject({ status: "partially_filled", filledQuantity: 100 });
 
       const cancellation = await request(app)
-        .post(`/api/v1/orders/${order.body.id}/cancel`)
+        .post(`/api/v1/orders/${order.body.order.id}/cancel`)
         .set("Authorization", `Bearer ${token}`);
       expect(cancellation.status).toBe(200);
       expect(cancellation.body.status).toBe("cancelled");
+
+      const investigation = await request(app)
+        .get(`/api/v1/orders/${order.body.order.id}/investigation`)
+        .set("Authorization", `Bearer ${token}`);
+      expect(investigation.status).toBe(200);
+      expect(investigation.body.viewer).toBe("owner");
+      expect(investigation.body.order).toMatchObject({
+        status: "cancelled",
+        filledQuantity: 100,
+        remainingQuantity: 50,
+        cancelReason: "USER_CANCELLED"
+      });
+      expect(investigation.body.events.map((event: { eventType: string }) => event.eventType)).toEqual([
+        "ORDER_VALIDATED",
+        "RISK_CHECK_PASSED",
+        "ORDER_ACCEPTED",
+        "ORDER_MATCHED",
+        "ORDER_FILLED",
+        "ORDER_FILL_DETAIL",
+        "ORDER_OPEN",
+        "ORDER_CANCELLED"
+      ]);
+      expect(Object.fromEntries(investigation.body.stages.map((stage: { key: string; status: string }) =>
+        [stage.key, stage.status]))).toEqual({
+        placement: "passed",
+        authentication: "passed",
+        validation: "passed",
+        risk: "passed",
+        matching: "passed",
+        outcome: "failed"
+      });
+      expect(investigation.body.fills).toHaveLength(1);
+      expect(investigation.body.fills[0]).toMatchObject({ role: "taker", quantity: 100 });
+      const ledgerTypes = investigation.body.ledger.map((entry: { entryType: string }) => entry.entryType).sort();
+      expect(ledgerTypes).toEqual(["fee", "release", "reserve", "trade_debit"]);
+      expect(investigation.body.impact).toMatchObject({ sharesChange: 100, reservedChangePaise: 0 });
+      expect(investigation.body.impact.cashChangePaise).toBe(
+        -investigation.body.fills[0].notionalPaise - investigation.body.impact.feesPaise
+      );
+
+      const outsiderEmail = `smoke-outsider-${randomUUID()}@tradewise.test`;
+      const outsider = await request(app)
+        .post("/api/v1/auth/register")
+        .send({ email: outsiderEmail, displayName: "Smoke Outsider", password });
+      expect(outsider.status).toBe(201);
+      outsiderId = outsider.body.user.id as string;
+      const outsiderLogin = await request(app).post("/api/v1/auth/login").send({ email: outsiderEmail, password });
+      const hidden = await request(app)
+        .get(`/api/v1/orders/${order.body.order.id}/investigation`)
+        .set("Authorization", `Bearer ${outsiderLogin.body.token as string}`);
+      expect(hidden.status).toBe(404);
 
       const rejected = await request(app)
         .post("/api/v1/orders")
@@ -147,8 +207,10 @@ smokeSuite("API trade-flow smoke test", () => {
       expect(verification.status).toBe(200);
       expect(verification.body).toEqual({ match: true, differences: [] });
     } finally {
-      if (userId !== undefined) {
-        await pool.query("DELETE FROM users WHERE id = $1", [userId]);
+      for (const id of [userId, outsiderId]) {
+        if (id !== undefined) {
+          await pool.query("DELETE FROM users WHERE id = $1", [id]);
+        }
       }
     }
   }, 45_000);

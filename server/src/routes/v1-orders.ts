@@ -2,9 +2,12 @@ import { createHash, randomUUID } from "node:crypto";
 import { Router } from "express";
 import {
   OrderRequestSchema,
+  OrderInvestigationResponseSchema,
   OrderReplayResponseSchema,
   OrderResponseSchema,
   OrderTimelineResponseSchema,
+  RecentOrderNotificationsResponseSchema,
+  TradeQuerySchema,
   OrdersQuerySchema,
   PaginatedOrdersResponseSchema
 } from "@tradewise/shared";
@@ -19,6 +22,7 @@ import { authenticate } from "../middleware/authenticate.js";
 import { ConflictError, NotFoundError, UnprocessableEntityError } from "../services/errors.js";
 import { OrderBook } from "../engine/order-book.js";
 import type { Fill, OrderSide, OrderState } from "../engine/order-book.js";
+import { planMatchingOrderEvents } from "../engine/order-events.js";
 import { calculateBuyReservation, calculateFillFee } from "../engine/order-finance.js";
 import {
   calculatePositionAfterBuy,
@@ -36,6 +40,9 @@ import {
   humanizeOrderEvent,
   replayPortfolioEvents
 } from "../services/portfolio-replay.js";
+import { buildOrderInvestigation } from "../services/order-investigation.js";
+import { guardianRulesFromRow } from "../services/risk-guardian.js";
+import { loadGuardianContext } from "../services/risk-guardian-data.js";
 import type {
   ReplayEvent,
   ReplayFill,
@@ -64,6 +71,9 @@ interface RiskRuleRow {
   max_order_notional: string | number;
   max_concentration_pct: string | number;
   max_sector_concentration_pct: string | number;
+  max_position_quantity: string | number | null;
+  max_daily_loss: string | number | null;
+  max_drawdown_pct: string | number | null;
 }
 
 interface RiskHoldingRow {
@@ -198,7 +208,8 @@ async function ledger(
   type: "reserve" | "release" | "trade_debit" | "trade_credit" | "fee",
   amount: number,
   balanceAfter: number,
-  realizedPnlPaise = 0
+  realizedPnlPaise = 0,
+  orderId: string | null = null
 ): Promise<void> {
   if (amount === 0) {
     return;
@@ -216,9 +227,9 @@ async function ledger(
   );
   await client.query(
     `INSERT INTO ledger_entries
-       (account_id, fill_id, entry_type, amount, balance_after, equity_after, realized_pnl_paise)
-     VALUES ($1, $2, $3, $4, $5, $6, $7)`,
-    [accountId, fillId, type, amount, balanceAfter, equityAfter, realizedPnlPaise]
+       (account_id, fill_id, entry_type, amount, balance_after, equity_after, realized_pnl_paise, order_id)
+     VALUES ($1, $2, $3, $4, $5, $6, $7, $8)`,
+    [accountId, fillId, type, amount, balanceAfter, equityAfter, realizedPnlPaise, orderId]
   );
 }
 
@@ -294,7 +305,8 @@ async function persistOrder(
   state: ApiOrderState,
   createdAt: Date,
   referencePrice: number,
-  requestId: string
+  requestId: string,
+  riskContext: Record<string, unknown>
 ): Promise<void> {
   const pricePaise = state.limitPricePaise ?? referencePrice;
   const totalPaise = safeMoney(BigInt(pricePaise) * BigInt(state.quantity), "Order notional");
@@ -319,7 +331,8 @@ async function persistOrder(
   }, requestId);
   const riskCheck = await recordEvent(client, state.id, "RISK_CHECK_PASSED", {
     orderId: state.id,
-    symbol: state.symbol
+    symbol: state.symbol,
+    ...riskContext
   }, requestId);
   const accepted = await recordEvent(client, state.id, "ORDER_ACCEPTED", {
     orderId: state.id,
@@ -393,7 +406,8 @@ export function createV1OrdersRouter(
            (account_id, max_order_notional, max_concentration_pct, max_sector_concentration_pct)
          VALUES ($1, $2, $3, $4)
          ON CONFLICT (account_id) DO UPDATE SET account_id = EXCLUDED.account_id
-         RETURNING id, max_order_notional, max_concentration_pct, max_sector_concentration_pct`,
+         RETURNING id, max_order_notional, max_concentration_pct, max_sector_concentration_pct,
+                   max_position_quantity, max_daily_loss, max_drawdown_pct`,
         [
           accountId,
           DEFAULT_PRE_TRADE_RISK_RULES.maxOrderNotionalPaise,
@@ -405,11 +419,7 @@ export function createV1OrdersRouter(
       if (riskRule === undefined) {
         throw new Error("Risk rules could not be loaded for pre-trade evaluation");
       }
-      const rules: PreTradeRiskRules = {
-        maxOrderNotionalPaise: databaseInteger(riskRule.max_order_notional, "maximum order notional"),
-        maxSingleStockConcentrationPct: Number(riskRule.max_concentration_pct),
-        maxSectorConcentrationPct: Number(riskRule.max_sector_concentration_pct)
-      };
+      const rules: PreTradeRiskRules = guardianRulesFromRow(riskRule, databaseInteger);
       const riskHoldingResult = await client.query<RiskHoldingRow>(
         `SELECT instrument.symbol, instrument.sector,
                 SUM(position.quantity * instrument.last_price) AS market_value
@@ -434,13 +444,22 @@ export function createV1OrdersRouter(
         BigInt(input.quantity) * BigInt(riskPricePaise),
         "Order notional"
       );
+      // Guardian context (daily loss, drawdown, position size) is read inside this transaction, after the
+      // symbol and account locks, and only when a guardian limit is set and the order is a buy.
+      const needsGuardian = input.side === "buy" &&
+        (rules.maxPositionQuantity !== null || rules.maxDailyLossPaise !== null || rules.maxDrawdownPct !== null);
+      const guardianContext = needsGuardian
+        ? await loadGuardianContext(client, accountId, input.symbol, totalEquityPaise)
+        : {};
       const riskRejection = riskEvaluator({
         symbol: input.symbol,
         sector: instrument.sector,
         side: input.side,
         orderNotionalPaise,
         totalEquityPaise,
-        holdings: riskHoldings
+        holdings: riskHoldings,
+        quantity: input.quantity,
+        ...guardianContext
       }, rules);
       if (riskRejection !== null) {
         const orderId = randomUUID();
@@ -479,7 +498,10 @@ export function createV1OrdersRouter(
         const failedRiskEvent = await recordEvent(client, orderId, "RISK_CHECK_FAILED", {
           orderId,
           rule: riskRejection.rule,
-          reason: riskRejection.message
+          reason: riskRejection.message,
+          orderNotionalPaise,
+          totalEquityPaise,
+          rules
         }, requestId);
         const event = await recordEvent(client, orderId, "RISK_REJECTED", {
           orderId,
@@ -629,12 +651,18 @@ export function createV1OrdersRouter(
       accountReservationDelta.set(accountId, BigInt(requiredReserve));
       incoming.reservedAmount = requiredReserve;
       const createdAt = new Date();
-      await persistOrder(client, incoming, createdAt, referencePrice, requestId);
+      await persistOrder(client, incoming, createdAt, referencePrice, requestId, {
+        orderNotionalPaise,
+        totalEquityPaise,
+        rules
+      });
       recordedEvents.push(...incoming.pendingEvents);
       recordedEvents.push(await recordEvent(client, orderId, "ORDER_MATCHED", {
         orderId,
         symbol: input.symbol,
-        fillCount: incomingFills.length
+        fillCount: incomingFills.length,
+        filledQuantity: incoming.filledQuantity,
+        restingOrdersConsidered: restingResult.rows.filter((row) => row.side !== input.side).length
       }, requestId));
 
       for (const fill of incomingFills) {
@@ -732,11 +760,6 @@ export function createV1OrdersRouter(
            WHERE id = $1`,
           [state.id, state.status, state.filledQuantity, reservedAmount]
         );
-        if (state.status !== maker.status) {
-          recordedEvents.push(await recordEvent(client, state.id,
-            state.status === "filled" ? "ORDER_FILLED" : "ORDER_PARTIALLY_FILLED",
-            { orderId: state.id, status: state.status }, requestId));
-        }
       }
 
       await client.query(
@@ -766,7 +789,7 @@ export function createV1OrdersRouter(
         );
       }
       if (requiredReserve > 0) {
-        await ledger(client, accountId, null, "reserve", -requiredReserve, currentAccount.cash);
+        await ledger(client, accountId, null, "reserve", -requiredReserve, currentAccount.cash, 0, orderId);
       }
       for (const state of makerStateRows) {
         const maker = restingById.get(state.id)!;
@@ -777,27 +800,34 @@ export function createV1OrdersRouter(
           const released = databaseInteger(maker.reserved_amount, "maker reservation") - nextAmount;
           if (released > 0) {
             await ledger(client, maker.account_id, null, "release", released,
-              balances.get(maker.account_id)?.cash ?? 0);
+              balances.get(maker.account_id)?.cash ?? 0, 0, state.id);
           }
         }
       }
 
-      for (const fillEvent of fillEvents) {
-        const event = await recordEvent(client, orderId, "ORDER_FILLED", {
-          orderId,
-          fillId: fillEvent.fillId,
-          pricePaise: fillEvent.fill.pricePaise,
-          quantity: fillEvent.fill.quantity
-        }, requestId);
-        recordedEvents.push(event);
-        const makerState = orderStates.get(fillEvent.fill.makerOrderId);
-        recordedEvents.push(await recordEvent(client, fillEvent.fill.makerOrderId,
-          makerState?.status === "filled" ? "ORDER_FILLED" : "ORDER_PARTIALLY_FILLED", {
-          orderId: fillEvent.fill.makerOrderId,
-          fillId: fillEvent.fillId,
-          pricePaise: fillEvent.fill.pricePaise,
-          quantity: fillEvent.fill.quantity
-        }, requestId));
+      const eventTransitions = [
+        {
+          orderId: incoming.id,
+          previousStatus: "open" as const,
+          status: incoming.status,
+          filledQuantity: incoming.filledQuantity
+        },
+        ...makerStateRows.map((state) => ({
+          orderId: state.id,
+          previousStatus: restingById.get(state.id)!.status,
+          status: state.status,
+          filledQuantity: state.filledQuantity
+        }))
+      ];
+      const eventFillDetails = fillEvents.map(({ fill, fillId }) => ({
+        fillId,
+        makerOrderId: fill.makerOrderId,
+        takerOrderId: fill.takerOrderId,
+        pricePaise: fill.pricePaise,
+        quantity: fill.quantity
+      }));
+      for (const event of planMatchingOrderEvents(eventTransitions, eventFillDetails)) {
+        recordedEvents.push(await recordEvent(client, event.aggregateId, event.eventType, event.payload, requestId));
       }
       if (incoming.status === "cancelled") {
         recordedEvents.push(await recordEvent(client, orderId, "ORDER_CANCELLED", {
@@ -828,6 +858,30 @@ export function createV1OrdersRouter(
     response.status(result.statusCode).json(result.response);
   });
 
+  router.get("/events/recent", requireAuth, validateQuery(TradeQuerySchema), async (request, response) => {
+    const query = validatedQuery<{ limit: number; offset: number }>(response);
+    const result = await pool.query<DomainEventRow>(
+      `SELECT event.id, event.aggregate_id, event.event_type, event.sequence_number,
+              event.payload, event.created_at
+       FROM domain_events AS event
+       JOIN orders AS owned_order ON owned_order.id = event.aggregate_id
+       WHERE event.aggregate_type = 'order' AND owned_order.user_id = $1
+       ORDER BY event.created_at DESC, event.id DESC
+       LIMIT $2 OFFSET $3`,
+      [request.auth!.id, query.limit, query.offset]
+    );
+    response.json(RecentOrderNotificationsResponseSchema.parse({
+      events: result.rows.map((event) => ({
+        id: event.id,
+        orderId: event.aggregate_id,
+        eventType: event.event_type,
+        message: humanizeOrderEvent(event.event_type, event.payload),
+        payload: event.payload,
+        createdAt: event.created_at.toISOString()
+      }))
+    }));
+  });
+
   router.get("/:id/timeline", requireAuth, validateParams(IdParamsSchema), async (request, response) => {
     const { id } = validatedParams<z.infer<typeof IdParamsSchema>>(response);
     const ownedOrder = await pool.query<{ id: string }>(
@@ -855,6 +909,132 @@ export function createV1OrdersRouter(
         createdAt: event.created_at.toISOString()
       }))
     }));
+  });
+
+  router.get("/:id/investigation", requireAuth, validateParams(IdParamsSchema), async (request, response) => {
+    const { id } = validatedParams<z.infer<typeof IdParamsSchema>>(response);
+    const isAdmin = request.auth!.role === "admin";
+    const orderResult = await pool.query<{
+      id: string;
+      account_id: string;
+      instrument_id: string;
+      user_id: string;
+      symbol: string;
+      side: "buy" | "sell";
+      type: "market" | "limit";
+      quantity: string | number;
+      limit_price: string | number | null;
+      filled_quantity: string | number;
+      status: z.infer<typeof OrderResponseSchema>["status"];
+      idempotency_key: string | null;
+      created_at: Date;
+      cancel_reason: string | null;
+      reserved_amount: string | number;
+    }>(
+      `SELECT id, account_id, instrument_id, user_id, symbol, side, type, quantity, limit_price,
+              filled_quantity, status, idempotency_key, created_at, cancel_reason, reserved_amount
+       FROM orders WHERE id = $1 AND (user_id = $2 OR $3::boolean)`,
+      [id, request.auth!.id, isAdmin]
+    );
+    const row = orderResult.rows[0];
+    if (row === undefined) {
+      throw new NotFoundError("Order was not found");
+    }
+    const [eventsResult, fillsResult, ledgerResult] = await Promise.all([
+      pool.query<DomainEventRow & { request_id: string | null }>(
+        `SELECT id, aggregate_id, event_type, sequence_number, payload, request_id, created_at
+         FROM domain_events
+         WHERE aggregate_type = 'order' AND aggregate_id = $1
+         ORDER BY sequence_number ASC`,
+        [id]
+      ),
+      pool.query<{
+        id: string;
+        order_id: string;
+        price: string | number;
+        quantity: string | number;
+        executed_at: Date;
+        execution_sequence: string | number;
+      }>(
+        `SELECT id, order_id, price, quantity, executed_at, execution_sequence
+         FROM fills WHERE order_id = $1 OR counter_order_id = $1
+         ORDER BY execution_sequence ASC`,
+        [id]
+      ),
+      // Ledger rows for this order's account: fill-linked rows by fill ID, reserve/release rows by order_id
+      // (migration 014). Rows written before migration 014 have no order_id; for those only, fall back to the
+      // transactions that wrote this order's events (now() is fixed at transaction start in both tables).
+      pool.query<{
+        id: string;
+        fill_id: string | null;
+        entry_type: string;
+        amount: string | number;
+        balance_after: string | number;
+        realized_pnl_paise: string | number;
+        created_at: Date;
+      }>(
+        `SELECT entry.id, entry.fill_id, entry.entry_type, entry.amount, entry.balance_after,
+                entry.realized_pnl_paise, entry.created_at
+         FROM ledger_entries AS entry
+         WHERE entry.account_id = $2
+           AND (
+             entry.fill_id IN (SELECT id FROM fills WHERE order_id = $1 OR counter_order_id = $1)
+             OR entry.order_id = $1
+             OR (entry.fill_id IS NULL AND entry.order_id IS NULL
+                 AND entry.entry_type IN ('reserve', 'release') AND entry.created_at IN (
+               SELECT event.created_at FROM domain_events AS event
+               WHERE event.aggregate_type = 'order' AND event.aggregate_id = $1
+             ))
+           )
+         ORDER BY entry.created_at ASC, entry.id ASC`,
+        [id, row.account_id]
+      )
+    ]);
+    const investigation = buildOrderInvestigation({
+      viewer: row.user_id === request.auth!.id ? "owner" : "admin",
+      order: {
+        id: row.id,
+        accountId: row.account_id,
+        instrumentId: row.instrument_id,
+        symbol: row.symbol,
+        side: row.side,
+        type: row.type,
+        quantity: databaseInteger(row.quantity, "order quantity"),
+        limitPricePaise: row.limit_price === null ? null : databaseInteger(row.limit_price, "order limit"),
+        filledQuantity: databaseInteger(row.filled_quantity, "order filled quantity"),
+        status: row.status,
+        idempotencyKey: row.idempotency_key,
+        createdAt: new Date(row.created_at).toISOString(),
+        cancelReason: row.cancel_reason,
+        reservedAmountPaise: databaseInteger(row.reserved_amount, "order reservation")
+      },
+      events: eventsResult.rows.map((event) => ({
+        id: event.id,
+        eventType: event.event_type,
+        sequenceNumber: databaseInteger(event.sequence_number, "event sequence"),
+        payload: event.payload,
+        requestId: event.request_id,
+        createdAt: event.created_at.toISOString()
+      })),
+      fills: fillsResult.rows.map((fill) => ({
+        id: fill.id,
+        takerOrderId: fill.order_id,
+        pricePaise: databaseInteger(fill.price, "fill price"),
+        quantity: databaseInteger(fill.quantity, "fill quantity"),
+        executedAt: new Date(fill.executed_at).toISOString(),
+        executionSequence: databaseInteger(fill.execution_sequence, "fill execution sequence")
+      })),
+      ledger: ledgerResult.rows.map((entry) => ({
+        id: entry.id,
+        fillId: entry.fill_id,
+        entryType: entry.entry_type,
+        amountPaise: databaseInteger(entry.amount, "ledger amount"),
+        balanceAfterPaise: databaseInteger(entry.balance_after, "ledger balance"),
+        realizedPnlPaise: databaseInteger(entry.realized_pnl_paise, "realized P&L"),
+        createdAt: new Date(entry.created_at).toISOString()
+      }))
+    });
+    response.json(OrderInvestigationResponseSchema.parse(investigation));
   });
 
   router.get("/:id/replay", requireAuth, validateParams(IdParamsSchema), async (request, response) => {
@@ -1092,7 +1272,7 @@ export function createV1OrdersRouter(
          version = version + 1, updated_at = now() WHERE id = $1`,
         [row.id, reservation]
       );
-      await ledger(client, row.id, null, "release", reservation, databaseInteger(row.cash_balance, "cash balance"));
+      await ledger(client, row.id, null, "release", reservation, databaseInteger(row.cash_balance, "cash balance"), 0, id);
       const event = await recordEvent(client, id, "ORDER_CANCELLED", {
         orderId: id,
         reason: "USER_CANCELLED",

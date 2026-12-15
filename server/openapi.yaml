@@ -277,6 +277,28 @@ paths:
         "401": {$ref: "#/components/responses/Unauthorized"}
         "429": {description: Model explanation rate limit exceeded}
         "502": {description: Local model returned invalid JSON or an invalid response}
+  /api/ai/order-explain:
+    post:
+      tags: [Orders]
+      summary: Explain a persisted risk rejection and current account metrics
+      description: Owner-only. Uses the stored RISK_CHECK_FAILED payload and account-scoped metrics; may use Ollama or a deterministic fallback. Educational only and never recommends or approves a trade.
+      security: [{BearerAuth: []}]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [orderId]
+              properties:
+                orderId: {type: string, format: uuid}
+      responses:
+        "200": {description: Explanation, persisted rejection facts, account metrics and disclaimer}
+        "400": {$ref: "#/components/responses/BadRequest"}
+        "401": {$ref: "#/components/responses/Unauthorized"}
+        "404": {$ref: "#/components/responses/NotFound"}
+        "422": {description: Order was not risk rejected or persisted rejection details are unavailable}
+        "429": {description: Explanation generation rate limit exceeded}
   /api/league:
     get:
       tags: [Portfolio]
@@ -290,6 +312,85 @@ paths:
         "200": {description: Paginated standings ordered by risk-adjusted score, return, then lower drawdown}
         "401": {$ref: "#/components/responses/Unauthorized"}
         "429": {description: Leaderboard request rate limit exceeded}
+  /api/league/challenges:
+    get:
+      tags: [Portfolio]
+      summary: List scheduled, active and completed trading challenges
+      description: Authenticated. Each challenge includes the viewer's own entry state and whether enrollment is still available.
+      security: [{BearerAuth: []}]
+      responses:
+        "200": {description: Challenge list and viewer entry status}
+        "401": {$ref: "#/components/responses/Unauthorized"}
+    post:
+      tags: [Portfolio]
+      summary: Create a scheduled challenge (administrator only)
+      security: [{BearerAuth: []}]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [name, startsAt, endsAt]
+              properties:
+                name: {type: string, minLength: 3, maxLength: 80}
+                description: {type: string, maxLength: 500}
+                startsAt: {type: string, format: date-time}
+                endsAt: {type: string, format: date-time}
+      responses:
+        "201": {description: Created scheduled challenge}
+        "400": {$ref: "#/components/responses/BadRequest"}
+        "401": {$ref: "#/components/responses/Unauthorized"}
+        "403": {$ref: "#/components/responses/Forbidden"}
+        "422": {description: Invalid start horizon or duration}
+  /api/league/challenges/{challengeId}/join:
+    post:
+      tags: [Portfolio]
+      summary: Enter a scheduled challenge
+      security: [{BearerAuth: []}]
+      parameters:
+        - name: challengeId
+          in: path
+          required: true
+          schema: {type: string, format: uuid}
+      responses:
+        "201": {description: Entry created}
+        "401": {$ref: "#/components/responses/Unauthorized"}
+        "403": {$ref: "#/components/responses/Forbidden"}
+        "404": {$ref: "#/components/responses/NotFound"}
+        "409": {$ref: "#/components/responses/Conflict"}
+    delete:
+      tags: [Portfolio]
+      summary: Leave a scheduled challenge before it starts
+      security: [{BearerAuth: []}]
+      parameters:
+        - name: challengeId
+          in: path
+          required: true
+          schema: {type: string, format: uuid}
+      responses:
+        "204": {description: Entry removed}
+        "401": {$ref: "#/components/responses/Unauthorized"}
+        "403": {$ref: "#/components/responses/Forbidden"}
+        "404": {$ref: "#/components/responses/NotFound"}
+        "409": {$ref: "#/components/responses/Conflict"}
+  /api/league/challenges/{challengeId}/leaderboard:
+    get:
+      tags: [Portfolio]
+      summary: Get paginated challenge standings
+      description: Standings are calculated from server-owned equity snapshots and risk-adjusted performance.
+      security: [{BearerAuth: []}]
+      parameters:
+        - name: challengeId
+          in: path
+          required: true
+          schema: {type: string, format: uuid}
+        - $ref: "#/components/parameters/Limit"
+        - $ref: "#/components/parameters/Offset"
+      responses:
+        "200": {description: Challenge details and standings}
+        "401": {$ref: "#/components/responses/Unauthorized"}
+        "404": {$ref: "#/components/responses/NotFound"}
   /api/market/quotes:
     get:
       tags: [Market]
@@ -327,6 +428,21 @@ paths:
       responses:
         "200": {description: Candle series}
         "404": {$ref: "#/components/responses/NotFound"}
+  /api/market/{symbol}/trades:
+    get:
+      tags: [Market]
+      summary: List recent persisted simulated fills for an instrument
+      description: Authenticated users see up to 50 completed fills, newest first. Prices use integer paise; initiating side is the incoming order side.
+      security: [{BearerAuth: []}]
+      parameters:
+        - $ref: "#/components/parameters/Symbol"
+        - name: limit
+          in: query
+          schema: {type: integer, minimum: 1, maximum: 50, default: 20}
+      responses:
+        "200": {description: Recent simulated executions}
+        "400": {$ref: "#/components/responses/BadRequest"}
+        "401": {$ref: "#/components/responses/Unauthorized"}
   /api/quotes:
     get:
       tags: [Market]
@@ -406,6 +522,18 @@ paths:
           schema: {type: string, enum: [pending, open, partially_filled, filled, cancelled, rejected]}
       responses:
         "200": {description: Paginated orders}
+        "401": {$ref: "#/components/responses/Unauthorized"}
+  /api/v1/orders/events/recent:
+    get:
+      tags: [Orders]
+      summary: Get recent persisted order events for the current user
+      description: Owner-scoped history used to recover recent order notifications after reconnect.
+      security: [{BearerAuth: []}]
+      parameters:
+        - $ref: "#/components/parameters/Limit"
+        - $ref: "#/components/parameters/Offset"
+      responses:
+        "200": {description: Paginated subset of the user's persisted order events}
         "401": {$ref: "#/components/responses/Unauthorized"}
   /api/v1/orders/{id}:
     get:
@@ -508,6 +636,15 @@ paths:
       security: [{BearerAuth: []}]
       responses:
         "200": {description: Portfolio performance}
+  /api/v1/portfolio/analytics:
+    get:
+      tags: [Portfolio]
+      summary: Get realized and unrealized P&L and closed-fill statistics
+      description: All-time account analytics. Win rate counts profitable closed fills divided by all closed fills, including break-even fills in the denominator. Realized P&L is read from fill-linked trade_credit ledger rows.
+      security: [{BearerAuth: []}]
+      responses:
+        "200": {description: Account-scoped P&L, win rate, and best/worst closed fills}
+        "401": {$ref: "#/components/responses/Unauthorized"}
   /api/v1/portfolio/verify:
     get:
       tags: [Portfolio]
@@ -643,6 +780,71 @@ paths:
       responses:
         "201": {description: Watchlist created}
         "409": {$ref: "#/components/responses/Conflict"}
+  /api/watchlists/alerts:
+    get:
+      tags: [Watchlists]
+      summary: List the current user's simulated price alerts
+      security: [{BearerAuth: []}]
+      responses:
+        "200": {description: Account-scoped alerts and trigger state}
+  /api/watchlists/{watchlistId}/alerts:
+    parameters:
+      - name: watchlistId
+        in: path
+        required: true
+        schema: {type: string, format: uuid}
+    post:
+      tags: [Watchlists]
+      summary: Create a one-shot alert for an instrument in this watchlist
+      description: Prices are integer paise. Thresholds are inclusive and evaluated by the simulated market feed.
+      security: [{BearerAuth: []}]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [symbol, condition, targetPricePaise]
+              properties:
+                symbol: {$ref: "#/components/schemas/Symbol"}
+                condition: {type: string, enum: [above, below]}
+                targetPricePaise: {type: integer, minimum: 1}
+      responses:
+        "201": {description: Alert created}
+        "409": {$ref: "#/components/responses/Conflict"}
+        "422": {description: Instrument is not in this watchlist}
+  /api/watchlists/{watchlistId}/alerts/{alertId}:
+    parameters:
+      - name: watchlistId
+        in: path
+        required: true
+        schema: {type: string, format: uuid}
+      - name: alertId
+        in: path
+        required: true
+        schema: {type: string, format: uuid}
+    patch:
+      tags: [Watchlists]
+      summary: Enable or disable an untriggered alert
+      security: [{BearerAuth: []}]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [enabled]
+              properties:
+                enabled: {type: boolean}
+      responses:
+        "200": {description: Alert updated}
+        "409": {description: Triggered alerts cannot be re-armed}
+    delete:
+      tags: [Watchlists]
+      summary: Delete an owned alert
+      security: [{BearerAuth: []}]
+      responses:
+        "204": {description: Alert deleted}
   /api/watchlists/{watchlistId}:
     parameters:
       - name: watchlistId
@@ -832,9 +1034,12 @@ paths:
       tags: [Market]
       summary: Authenticated trading WebSocket (port 3000)
       description: |
-        On port 3000, upgrade with ?token=<JWT>. Send
-        {"type":"subscribe","channels":["quotes","orders","portfolio"]}. Quotes
-        broadcast to subscribers; order and portfolio updates are owner-only.
+        The server accepts only the configured browser Origin and rejects query-string tokens.
+        After upgrade, send {"type":"authenticate","token":"<JWT>"} as the first frame.
+        After a ready response, send {"type":"subscribe","channels":["quotes","orders","portfolio","alerts"]}.
+        Unauthenticated connections cannot subscribe. Order, portfolio and alert updates are owner-only.
+        On subscription acknowledgement the browser refreshes authoritative REST snapshots and persisted
+        recent order/alert notifications to recover from disconnects. Event fanout remains process-local.
         The mock-feed WebSocket also uses /ws on port 4000 and sends quote arrays.
       responses:
         "101": {description: WebSocket connection established}

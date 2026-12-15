@@ -82,6 +82,17 @@ describe("authenticated workspace shell", () => {
     expect(document.activeElement).toBe(openButton);
   });
 
+  it("exposes the Analytics destination in the workspace navigation", async () => {
+    renderWorkspace();
+    fireEvent.click(screen.getByRole("link", { name: "Analytics" }));
+    expect(await screen.findByRole("heading", { name: "Analytics", level: 2 })).toBeTruthy();
+  });
+
+  it("labels the challenge workspace as League in the top bar", async () => {
+    renderWorkspace("/app/league");
+    expect(await screen.findByRole("heading", { name: "League", level: 1 })).toBeTruthy();
+  });
+
   it("provides a skip link and focusable main content", () => {
     renderWorkspace("/app/dashboard");
     const skip = screen.getByRole("link", { name: "Skip to main content" });

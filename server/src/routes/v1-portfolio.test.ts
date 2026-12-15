@@ -99,6 +99,67 @@ describe("v1 portfolio routes", () => {
     });
   });
 
+  it("returns account-scoped analytics from current holdings and realized-P&L fill ledger rows", async () => {
+    const query = vi.fn((sql: string, _values?: unknown[]) => {
+      if (sql.includes("FROM accounts")) {
+        return Promise.resolve({ rows: [{ id: accountId, cash_balance: "1000", reserved_balance: "0" }] });
+      }
+      if (sql.includes("FROM positions")) {
+        return Promise.resolve({ rows: [{
+          instrument_id: instrumentId,
+          symbol: "ALFA",
+          quantity: "2",
+          avg_cost: "100",
+          last_price: "130",
+          previous_close: "120"
+        }] });
+      }
+      if (sql.includes("COUNT(*) FILTER")) {
+        return Promise.resolve({ rows: [{
+          realized_pnl_paise: "700",
+          closed_trade_count: "3",
+          winning_trade_count: "2",
+          losing_trade_count: "1",
+          breakeven_trade_count: "0"
+        }] });
+      }
+      if (sql.includes("WITH closed_trades")) {
+        return Promise.resolve({ rows: [
+          { kind: "best", symbol: "ALFA", quantity: "3", realized_pnl_paise: "900", executed_at: new Date("2026-12-09T10:00:00.000Z") },
+          { kind: "worst", symbol: "BETA", quantity: "1", realized_pnl_paise: "-200", executed_at: new Date("2026-12-08T10:00:00.000Z") }
+        ] });
+      }
+      throw new Error(`Unexpected query: ${sql}`);
+    });
+
+    const response = await request(portfolioApp(query))
+      .get("/api/v1/portfolio/analytics")
+      .set(authorization());
+
+    expect(response.status).toBe(200);
+    expect(response.body).toEqual({
+      realizedPnlPaise: 700,
+      unrealizedPnlPaise: 60,
+      totalPnlPaise: 760,
+      closedTradeCount: 3,
+      winningTradeCount: 2,
+      losingTradeCount: 1,
+      breakevenTradeCount: 0,
+      winRatePct: 66.67,
+      bestTrade: { symbol: "ALFA", quantity: 3, realizedPnlPaise: 900, executedAt: "2026-12-09T10:00:00.000Z" },
+      worstTrade: { symbol: "BETA", quantity: 1, realizedPnlPaise: -200, executedAt: "2026-12-08T10:00:00.000Z" }
+    });
+    const accountScopedQueries = query.mock.calls.filter(([sql]) => !String(sql).includes("FROM accounts"));
+    expect(accountScopedQueries.every(([, values]) => values?.[0] === accountId)).toBe(true);
+  });
+
+  it("requires authentication for portfolio analytics", async () => {
+    const query = vi.fn();
+    const response = await request(portfolioApp(query)).get("/api/v1/portfolio/analytics");
+    expect(response.status).toBe(401);
+    expect(query).not.toHaveBeenCalled();
+  });
+
   it("returns paginated ledger entries scoped to the authenticated account", async () => {
     const query = vi.fn()
       .mockResolvedValueOnce({ rows: [{ id: accountId, cash_balance: "1000", reserved_balance: "0" }] })

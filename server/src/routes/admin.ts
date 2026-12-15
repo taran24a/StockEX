@@ -24,7 +24,7 @@ import { z } from "zod";
 import { withTransaction } from "../db/transaction.js";
 import { databaseInteger } from "../db/values.js";
 import { validateBody, validateParams, validateQuery, validatedBody, validatedParams, validatedQuery } from "../http-validation.js";
-import { authenticate, requireRole } from "../middleware/authenticate.js";
+import { authenticate, requireCurrentRole } from "../middleware/authenticate.js";
 import { ApiError, BadRequestError, NotFoundError } from "../services/errors.js";
 import type { SimulationControls } from "../services/simulation-controls.js";
 
@@ -157,7 +157,7 @@ async function importInstruments(pool: Pool, buffer: Buffer): Promise<number> {
 
 export function createAdminRouter(pool: Pool, secret: string, simulationControls?: SimulationControls): Router {
   const router = Router();
-  const requireAdmin = [authenticate(secret), requireRole("admin")];
+  const requireAdmin = [authenticate(secret), requireCurrentRole(pool, "admin")];
 
   router.get("/simulation-controls", ...requireAdmin, (_request, response) => {
     response.json(SimulationControlsResponseSchema.parse(simulationControls?.getStatus() ?? {

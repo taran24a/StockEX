@@ -1,5 +1,5 @@
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
-import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { MemoryRouter } from "react-router-dom";
 import { AdminPage } from "./Admin";
@@ -28,6 +28,38 @@ const listedUser = {
 const simulationState = {
   marketMaker: { available: true, running: true },
   ticker: { available: true, running: true }
+};
+
+const investigatedOrderId = "b6f2a204-bdc9-466d-aeba-709090840c7a";
+const adminInvestigation = {
+  viewer: "admin",
+  order: {
+    id: investigatedOrderId,
+    accountId: "c6f2a204-bdc9-466d-aeba-709090840c7a",
+    instrumentId: "d6f2a204-bdc9-466d-aeba-709090840c7a",
+    symbol: "NOVA",
+    side: "buy",
+    type: "limit",
+    quantity: 10,
+    limitPricePaise: 12_500,
+    filledQuantity: 0,
+    status: "rejected",
+    idempotencyKey: null,
+    createdAt: "2026-10-25T10:00:00.000Z",
+    remainingQuantity: 10,
+    cancelReason: "Order notional exceeds the maximum",
+    cancelReasonText: "Order notional exceeds the maximum",
+    reservedAmountPaise: 0,
+    averageFillPricePaise: null
+  },
+  stages: [
+    { key: "risk", label: "Pre-trade risk", status: "failed", detail: "Order rejected: Order notional exceeds the maximum", at: "2026-10-25T10:00:00.000Z" },
+    { key: "matching", label: "Matching engine", status: "skipped", detail: "The order never reached the order book because risk checks rejected it.", at: null }
+  ],
+  events: [],
+  fills: [],
+  ledger: [],
+  impact: { cashChangePaise: 0, reservedChangePaise: 0, sharesChange: 0, feesPaise: 0, realizedPnlPaise: 0 }
 };
 
 function renderAdmin() {
@@ -70,6 +102,7 @@ beforeEach(() => {
       });
     }
     if (path === "/api/admin/simulation-controls") return Promise.resolve(simulationState);
+    if (path === `/api/v1/orders/${investigatedOrderId}/investigation`) return Promise.resolve(adminInvestigation);
     return Promise.reject(new Error(`Unexpected API request: ${path}`));
   });
 });
@@ -145,5 +178,24 @@ describe("admin workspace", () => {
 
     expect(await screen.findByText("Import complete: 3 instrument rows processed.")).toBeTruthy();
     expect(screen.getByRole("progressbar").getAttribute("aria-valuenow")).toBe("100");
+  });
+
+  it("lets an administrator investigate any order by ID and validates the input", async () => {
+    renderAdmin();
+    const section = (await screen.findByRole("heading", { name: "Investigate an order" })).closest("section")!;
+    const input = within(section).getByLabelText("Order ID");
+
+    fireEvent.change(input, { target: { value: "not-an-id" } });
+    fireEvent.click(within(section).getByRole("button", { name: "Investigate" }));
+    expect(within(section).getByRole("alert").textContent).toBe("Enter a valid order ID (UUID).");
+
+    fireEvent.change(input, { target: { value: ` ${investigatedOrderId.toUpperCase()} ` } });
+    fireEvent.click(within(section).getByRole("button", { name: "Investigate" }));
+
+    expect(await within(section).findByText("Viewing another account's order as an administrator.")).toBeTruthy();
+    expect(within(section).getByText("Order rejected: Order notional exceeds the maximum")).toBeTruthy();
+    expect(within(section).getByText("Skipped")).toBeTruthy();
+    expect(within(section).getByText("No fills: no shares changed hands for this order.")).toBeTruthy();
+    expect(apiRequestMock).toHaveBeenCalledWith(`/api/v1/orders/${investigatedOrderId}/investigation`, expect.anything(), "admin-token");
   });
 });

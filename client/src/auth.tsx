@@ -19,7 +19,7 @@ interface AuthContextValue {
   ready: boolean;
   error: string | null;
   signIn(input: LoginRequest): Promise<void>;
-  signInWithGoogle(credential: string): Promise<void>;
+  completeGoogleSignIn(handoff: string): Promise<void>;
   register(input: RegisterRequest): Promise<void>;
   uploadAvatar(file: File): Promise<void>;
   updateUser(user: User): void;
@@ -127,10 +127,10 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     setReady(true);
   }
 
-  async function establishGoogleSession(credential: string): Promise<void> {
-    const session = await apiRequest("/api/auth/google", AuthResponseSchema, undefined, {
+  async function establishGoogleSession(handoff: string): Promise<void> {
+    const session = await apiRequest("/api/auth/google/exchange", AuthResponseSchema, undefined, {
       method: "POST",
-      body: JSON.stringify({ credential })
+      body: JSON.stringify({ handoff })
     });
     try {
       window.sessionStorage.setItem(SESSION_TOKEN_KEY, session.token);
@@ -172,7 +172,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     ready,
     error,
     signIn: (input) => establishSession("/api/auth/login", input),
-    signInWithGoogle: establishGoogleSession,
+    completeGoogleSignIn: establishGoogleSession,
     register: (input) => establishSession("/api/auth/register", input),
     uploadAvatar,
     updateUser: (updatedUser) => setUser(updatedUser),

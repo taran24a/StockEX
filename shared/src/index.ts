@@ -198,6 +198,16 @@ export const MarketDepthResponseSchema = z.object({
   asks: z.array(MarketDepthLevelSchema)
 });
 
+export const MarketRecentTradeSchema = z.object({
+  id: z.uuid(),
+  pricePaise: positivePaiseSchema,
+  quantity: quantitySchema,
+  aggressorSide: z.enum(["buy", "sell"]),
+  executedAt: z.iso.datetime()
+});
+export const MarketRecentTradesResponseSchema = z.object({ trades: z.array(MarketRecentTradeSchema) });
+export const MarketRecentTradesQuerySchema = z.object({ limit: z.coerce.number().int().min(1).max(50).default(20) });
+
 export const WatchlistSchema = z.object({
   id: z.uuid(),
   name: z.string().trim().min(1).max(80),
@@ -221,6 +231,30 @@ export const UpdateWatchlistRequestSchema = CreateWatchlistRequestSchema;
 export const WatchlistsResponseSchema = z.object({
   watchlists: z.array(WatchlistDetailSchema)
 });
+
+export const WatchlistPriceAlertConditionSchema = z.enum(["above", "below"]);
+export const WatchlistPriceAlertSchema = z.object({
+  id: z.uuid(),
+  watchlistId: z.uuid(),
+  watchlistName: z.string().min(1).max(80),
+  symbol: symbolSchema,
+  instrumentName: z.string().min(1),
+  condition: WatchlistPriceAlertConditionSchema,
+  targetPricePaise: positivePaiseSchema,
+  enabled: z.boolean(),
+  triggeredAt: z.iso.datetime().nullable(),
+  triggeredPricePaise: positivePaiseSchema.nullable(),
+  createdAt: z.iso.datetime()
+});
+export const WatchlistPriceAlertsResponseSchema = z.object({
+  alerts: z.array(WatchlistPriceAlertSchema)
+});
+export const CreateWatchlistPriceAlertRequestSchema = z.object({
+  symbol: symbolSchema,
+  condition: WatchlistPriceAlertConditionSchema,
+  targetPricePaise: positivePaiseSchema
+});
+export const UpdateWatchlistPriceAlertRequestSchema = z.object({ enabled: z.boolean() });
 
 export const OrderSideSchema = z.enum(["buy", "sell"]);
 export const OrderTypeSchema = z.enum(["market", "limit"]);
@@ -386,6 +420,26 @@ export const PortfolioPerformanceResponseSchema = z.object({
   equityCurve: z.array(EquityCurvePointSchema)
 });
 
+export const PortfolioAnalyticsTradeSchema = z.object({
+  symbol: symbolSchema,
+  quantity: quantitySchema,
+  realizedPnlPaise: z.number().int().safe(),
+  executedAt: z.iso.datetime()
+});
+
+export const PortfolioAnalyticsResponseSchema = z.object({
+  realizedPnlPaise: z.number().int().safe(),
+  unrealizedPnlPaise: z.number().int().safe(),
+  totalPnlPaise: z.number().int().safe(),
+  closedTradeCount: z.number().int().nonnegative().safe(),
+  winningTradeCount: z.number().int().nonnegative().safe(),
+  losingTradeCount: z.number().int().nonnegative().safe(),
+  breakevenTradeCount: z.number().int().nonnegative().safe(),
+  winRatePct: z.number().min(0).max(100),
+  bestTrade: PortfolioAnalyticsTradeSchema.nullable(),
+  worstTrade: PortfolioAnalyticsTradeSchema.nullable()
+});
+
 export const PortfolioInsightMetricsSchema = z.object({
   totalEquityPaise: paiseSchema,
   cashBalancePaise: paiseSchema,
@@ -410,6 +464,30 @@ export const AiExplainResponseSchema = z.object({
   generatedAt: z.iso.datetime()
 });
 
+export const AiOrderExplainRequestSchema = z.object({ orderId: z.uuid() });
+export const AiOrderExplainResponseSchema = z.object({
+  source: z.enum(["ollama", "template"]),
+  order: z.object({
+    id: z.uuid(),
+    symbol: symbolSchema,
+    side: OrderSideSchema,
+    type: OrderTypeSchema,
+    quantity: quantitySchema,
+    limitPricePaise: positivePaiseSchema.nullable()
+  }),
+  rejection: z.object({
+    rule: z.enum(["MAX_ORDER_NOTIONAL", "MAX_SINGLE_STOCK_CONCENTRATION", "MAX_SECTOR_CONCENTRATION", "MAX_POSITION_QUANTITY", "DAILY_LOSS_LIMIT", "MAX_DRAWDOWN"]),
+    reason: z.string().min(1).max(700),
+    orderNotionalPaise: paiseSchema.nullable(),
+    totalEquityPaise: paiseSchema.nullable()
+  }),
+  explanation: z.string().min(1).max(1200),
+  highlights: z.array(z.string().min(1).max(240)).max(5),
+  metrics: PortfolioInsightMetricsSchema,
+  disclaimer: z.literal("Educational explanation based on recorded simulated-trading data. Not financial advice or a recommendation."),
+  generatedAt: z.iso.datetime()
+});
+
 export const LeagueEntrySchema = z.object({
   rank: z.number().int().positive().safe(),
   displayName: z.string().min(1).max(60),
@@ -423,6 +501,45 @@ export const LeagueEntrySchema = z.object({
 export const LeagueResponseSchema = z.object({
   entries: z.array(LeagueEntrySchema),
   pagination: PaginationResponseSchema
+});
+
+export const ChallengeStatusSchema = z.enum(["scheduled", "active", "completed"]);
+export const ChallengeEntryStatusSchema = z.enum(["not_joined", "joined", "disqualified"]);
+export const LeagueChallengeSchema = z.object({
+  id: z.uuid(),
+  name: z.string().min(3).max(80),
+  description: z.string().max(500),
+  startsAt: z.iso.datetime(),
+  endsAt: z.iso.datetime(),
+  activatedAt: z.iso.datetime().nullable(),
+  completedAt: z.iso.datetime().nullable(),
+  status: ChallengeStatusSchema,
+  participantCount: z.number().int().nonnegative().safe(),
+  entryStatus: ChallengeEntryStatusSchema,
+  canJoin: z.boolean(),
+  canLeave: z.boolean()
+});
+export const LeagueChallengesResponseSchema = z.object({ challenges: z.array(LeagueChallengeSchema) });
+export const ChallengeJoinResponseSchema = z.object({ joined: z.literal(true) });
+export const CreateLeagueChallengeRequestSchema = z.object({
+  name: z.string().trim().min(3).max(80),
+  description: z.string().trim().max(500).default(""),
+  startsAt: z.iso.datetime(),
+  endsAt: z.iso.datetime()
+});
+export const LeagueChallengeLeaderboardEntrySchema = z.object({
+  rank: z.number().int().positive().safe(),
+  displayName: z.string().min(1).max(60),
+  currentEquityPaise: paiseSchema.nullable(),
+  returnPct: z.number().nullable(),
+  maxDrawdownPct: z.number().min(0).max(100).nullable(),
+  riskAdjustedScore: z.number().nullable(),
+  disqualified: z.boolean()
+});
+export const LeagueChallengeLeaderboardResponseSchema = z.object({
+  challenge: LeagueChallengeSchema,
+  entries: z.array(LeagueChallengeLeaderboardEntrySchema),
+  pagination: z.object({ limit: z.number().int().positive(), offset: z.number().int().nonnegative(), total: z.number().int().nonnegative() })
 });
 
 export const FillSchema = z.object({
@@ -468,16 +585,99 @@ export const PaginatedLedgerResponseSchema = z.object({
   })
 });
 
+const riskPercentSchema = z.number().positive().max(100).multipleOf(0.01);
+
+// The three guardian limits are optional: null clears a limit, and leaving the field out keeps the saved value.
 export const RiskRulesInputSchema = z.object({
   maxOrderNotionalPaise: positivePaiseSchema,
-  maxSingleStockConcentrationPct: z.number().positive().max(100).multipleOf(0.01),
-  maxSectorConcentrationPct: z.number().positive().max(100).multipleOf(0.01)
+  maxSingleStockConcentrationPct: riskPercentSchema,
+  maxSectorConcentrationPct: riskPercentSchema,
+  maxPositionQuantity: quantitySchema.nullable().optional(),
+  maxDailyLossPaise: positivePaiseSchema.nullable().optional(),
+  maxDrawdownPct: riskPercentSchema.nullable().optional()
 });
 
 export const RiskRulesSchema = RiskRulesInputSchema.extend({
+  maxPositionQuantity: quantitySchema.nullable().default(null),
+  maxDailyLossPaise: positivePaiseSchema.nullable().default(null),
+  maxDrawdownPct: riskPercentSchema.nullable().default(null),
   accountId: z.uuid(),
   createdAt: z.iso.datetime(),
   updatedAt: z.iso.datetime()
+});
+
+export const RiskLimitStatusSchema = z.enum(["ok", "warning", "breach", "not_set"]);
+const signedPercentSchema = z.number().finite();
+
+export const RiskGuardianResponseSchema = z.object({
+  asOf: z.iso.datetime(),
+  tradingDay: z.string().regex(/^\d{4}-\d{2}-\d{2}$/),
+  equityPaise: paiseSchema,
+  cashPaise: paiseSchema,
+  reservedPaise: paiseSchema,
+  buyingPowerPaise: z.number().int().safe(),
+  investedPaise: paiseSchema,
+  cashPct: signedPercentSchema,
+  investedPct: signedPercentSchema,
+  rules: RiskRulesSchema,
+  stocks: z.array(z.object({
+    symbol: symbolSchema,
+    sector: z.string().min(1),
+    quantity: quantitySchema,
+    pricePaise: paiseSchema,
+    marketValuePaise: paiseSchema,
+    concentrationPct: z.number().nonnegative(),
+    limitPct: z.number().positive(),
+    status: RiskLimitStatusSchema
+  })),
+  sectors: z.array(z.object({
+    name: z.string().min(1),
+    symbols: z.array(symbolSchema),
+    marketValuePaise: paiseSchema,
+    concentrationPct: z.number().nonnegative(),
+    limitPct: z.number().positive(),
+    status: RiskLimitStatusSchema
+  })),
+  diversification: z.object({
+    holdingsCount: z.number().int().nonnegative(),
+    sectorCount: z.number().int().nonnegative(),
+    hhi: z.number().min(0).max(1),
+    effectiveHoldings: z.number().nonnegative(),
+    largestPositionPct: z.number().nonnegative(),
+    rating: z.enum(["no_holdings", "concentrated", "moderate", "diversified"])
+  }),
+  positions: z.array(z.object({
+    symbol: symbolSchema,
+    quantity: quantitySchema,
+    pendingBuyQuantity: z.number().int().nonnegative(),
+    limit: quantitySchema.nullable(),
+    utilisationPct: z.number().nonnegative().nullable(),
+    status: RiskLimitStatusSchema
+  })),
+  dailyLoss: z.object({
+    startOfDayEquityPaise: paiseSchema,
+    pnlPaise: z.number().int().safe(),
+    pnlPct: signedPercentSchema,
+    lossPaise: paiseSchema,
+    limitPaise: positivePaiseSchema.nullable(),
+    utilisationPct: z.number().nonnegative().nullable(),
+    status: RiskLimitStatusSchema
+  }),
+  drawdown: z.object({
+    peakEquityPaise: paiseSchema,
+    currentPct: z.number().min(0).max(100),
+    maxPct: z.number().min(0).max(100),
+    limitPct: z.number().positive().nullable(),
+    status: RiskLimitStatusSchema
+  }),
+  recommendations: z.array(z.object({
+    id: z.string().min(1),
+    severity: z.enum(["info", "warning", "critical"]),
+    title: z.string().min(1),
+    explanation: z.string().min(1),
+    formula: z.string().min(1),
+    action: z.string().min(1).nullable()
+  }))
 });
 
 export const RiskPreviewRequestSchema = z.object({
@@ -558,6 +758,19 @@ export const OrderTimelineResponseSchema = z.object({
   events: z.array(OrderTimelineEventSchema)
 });
 
+export const RecentOrderNotificationSchema = z.object({
+  id: z.uuid(),
+  orderId: z.uuid(),
+  eventType: z.string().min(1),
+  message: z.string().min(1),
+  payload: z.record(z.string(), z.unknown()),
+  createdAt: z.iso.datetime()
+});
+
+export const RecentOrderNotificationsResponseSchema = z.object({
+  events: z.array(RecentOrderNotificationSchema)
+});
+
 export const OrderReplayFrameSchema = z.object({
   eventId: z.uuid(),
   eventType: z.string().min(1),
@@ -576,6 +789,73 @@ export const OrderReplayResponseSchema = z.object({
   frames: z.array(OrderReplayFrameSchema)
 });
 
+export const OrderInvestigationEventCategorySchema = z.enum([
+  "validation",
+  "risk",
+  "lifecycle",
+  "matching",
+  "fill",
+  "cancellation",
+  "rejection"
+]);
+
+export const OrderInvestigationStageSchema = z.object({
+  key: z.enum(["placement", "authentication", "validation", "risk", "matching", "outcome"]),
+  label: z.string().min(1),
+  status: z.enum(["passed", "failed", "pending", "skipped", "system", "not_recorded"]),
+  detail: z.string().min(1),
+  at: z.iso.datetime().nullable()
+});
+
+export const OrderInvestigationResponseSchema = z.object({
+  viewer: z.enum(["owner", "admin"]),
+  order: OrderResponseSchema.extend({
+    remainingQuantity: z.number().int().nonnegative().safe(),
+    cancelReason: z.string().nullable(),
+    cancelReasonText: z.string().nullable(),
+    reservedAmountPaise: paiseSchema,
+    averageFillPricePaise: paiseSchema.nullable()
+  }),
+  stages: z.array(OrderInvestigationStageSchema),
+  events: z.array(z.object({
+    id: z.uuid(),
+    eventType: z.string().min(1),
+    category: OrderInvestigationEventCategorySchema,
+    sequenceNumber: z.number().int().positive().safe(),
+    message: z.string().min(1),
+    payload: z.record(z.string(), z.unknown()),
+    requestId: z.uuid().nullable(),
+    createdAt: z.iso.datetime()
+  })),
+  fills: z.array(z.object({
+    id: z.uuid(),
+    role: z.enum(["maker", "taker"]),
+    pricePaise: positivePaiseSchema,
+    quantity: quantitySchema,
+    notionalPaise: paiseSchema,
+    feePaise: paiseSchema.nullable(),
+    executionSequence: z.number().int().positive().safe(),
+    executedAt: z.iso.datetime()
+  })),
+  ledger: z.array(z.object({
+    id: z.uuid(),
+    fillId: z.uuid().nullable(),
+    entryType: z.string().min(1),
+    amountPaise: z.number().int().safe(),
+    balanceAfterPaise: paiseSchema,
+    realizedPnlPaise: z.number().int().safe(),
+    linkedBy: z.enum(["fill", "transaction"]),
+    createdAt: z.iso.datetime()
+  })),
+  impact: z.object({
+    cashChangePaise: z.number().int().safe(),
+    reservedChangePaise: z.number().int().safe(),
+    sharesChange: z.number().int().safe(),
+    feesPaise: paiseSchema,
+    realizedPnlPaise: z.number().int().safe()
+  })
+});
+
 export const PortfolioDifferenceSchema = z.object({
   field: z.string().min(1),
   live: z.unknown(),
@@ -587,11 +867,19 @@ export const PortfolioVerifyResponseSchema = z.object({
   differences: z.array(PortfolioDifferenceSchema)
 });
 
-export const WebSocketChannelSchema = z.enum(["quotes", "orders", "portfolio"]);
+export const WebSocketChannelSchema = z.enum(["quotes", "orders", "portfolio", "alerts"]);
 
 export const WebSocketClientMessageSchema = z.discriminatedUnion("type", [
   z.object({
+    type: z.literal("authenticate"),
+    token: z.string().min(1)
+  }),
+  z.object({
     type: z.literal("subscribe"),
+    channels: z.array(WebSocketChannelSchema).min(1)
+  }),
+  z.object({
+    type: z.literal("unsubscribe"),
     channels: z.array(WebSocketChannelSchema).min(1)
   })
 ]);
@@ -625,6 +913,18 @@ export const WebSocketServerMessageSchema = z.discriminatedUnion("type", [
       quantity: quantitySchema,
       pricePaise: positivePaiseSchema,
       feePaise: paiseSchema
+    })
+  }),
+  z.object({
+    type: z.literal("watchlist.alert.triggered"),
+    data: z.object({
+      alertId: z.uuid(),
+      watchlistId: z.uuid(),
+      symbol: symbolSchema,
+      condition: WatchlistPriceAlertConditionSchema,
+      targetPricePaise: positivePaiseSchema,
+      triggeredPricePaise: positivePaiseSchema,
+      triggeredAt: z.iso.datetime()
     })
   }),
   z.object({
@@ -779,10 +1079,15 @@ export type CandlesResponse = z.infer<typeof CandlesResponseSchema>;
 export type MarketInstrumentResponse = z.infer<typeof MarketInstrumentResponseSchema>;
 export type MarketInstrumentsResponse = z.infer<typeof MarketInstrumentsResponseSchema>;
 export type MarketDepthResponse = z.infer<typeof MarketDepthResponseSchema>;
+export type MarketRecentTrade = z.infer<typeof MarketRecentTradeSchema>;
+export type MarketRecentTradesResponse = z.infer<typeof MarketRecentTradesResponseSchema>;
 export type Watchlist = z.infer<typeof WatchlistSchema>;
 export type WatchlistDetail = z.infer<typeof WatchlistDetailSchema>;
 export type CreateWatchlistRequest = z.infer<typeof CreateWatchlistRequestSchema>;
 export type WatchlistsResponse = z.infer<typeof WatchlistsResponseSchema>;
+export type WatchlistPriceAlert = z.infer<typeof WatchlistPriceAlertSchema>;
+export type WatchlistPriceAlertCondition = z.infer<typeof WatchlistPriceAlertConditionSchema>;
+export type WatchlistPriceAlertsResponse = z.infer<typeof WatchlistPriceAlertsResponseSchema>;
 export type OrderSide = z.infer<typeof OrderSideSchema>;
 export type OrderType = z.infer<typeof OrderTypeSchema>;
 export type OrderRequest = z.infer<typeof OrderRequestSchema>;
@@ -802,15 +1107,23 @@ export type AccountPortfolioResponse = z.infer<typeof AccountPortfolioResponseSc
 export type EquityCurvePoint = z.infer<typeof EquityCurvePointSchema>;
 export type HoldingContribution = z.infer<typeof HoldingContributionSchema>;
 export type PortfolioPerformanceResponse = z.infer<typeof PortfolioPerformanceResponseSchema>;
+export type PortfolioAnalyticsResponse = z.infer<typeof PortfolioAnalyticsResponseSchema>;
+export type PortfolioAnalyticsTrade = z.infer<typeof PortfolioAnalyticsTradeSchema>;
 export type PortfolioInsightMetrics = z.infer<typeof PortfolioInsightMetricsSchema>;
 export type AiExplainResponse = z.infer<typeof AiExplainResponseSchema>;
+export type AiOrderExplainRequest = z.infer<typeof AiOrderExplainRequestSchema>;
+export type AiOrderExplainResponse = z.infer<typeof AiOrderExplainResponseSchema>;
 export type LeagueEntry = z.infer<typeof LeagueEntrySchema>;
 export type LeagueResponse = z.infer<typeof LeagueResponseSchema>;
+export type LeagueChallenge = z.infer<typeof LeagueChallengeSchema>;
+export type LeagueChallengesResponse = z.infer<typeof LeagueChallengesResponseSchema>;
+export type LeagueChallengeLeaderboardResponse = z.infer<typeof LeagueChallengeLeaderboardResponseSchema>;
 export type Fill = z.infer<typeof FillSchema>;
 export type LedgerEntryType = z.infer<typeof LedgerEntryTypeSchema>;
 export type LedgerEntry = z.infer<typeof LedgerEntrySchema>;
 export type PaginatedLedgerResponse = z.infer<typeof PaginatedLedgerResponseSchema>;
 export type RiskRules = z.infer<typeof RiskRulesSchema>;
+export type RiskGuardianResponse = z.infer<typeof RiskGuardianResponseSchema>;
 export type RiskRulesInput = z.infer<typeof RiskRulesInputSchema>;
 export type RiskPreviewRequest = z.infer<typeof RiskPreviewRequestSchema>;
 export type RiskPreviewResponse = z.infer<typeof RiskPreviewResponseSchema>;
@@ -820,8 +1133,13 @@ export type RiskAlert = z.infer<typeof RiskAlertSchema>;
 export type RiskAlertsResponse = z.infer<typeof RiskAlertsResponseSchema>;
 export type OrderTimelineEvent = z.infer<typeof OrderTimelineEventSchema>;
 export type OrderTimelineResponse = z.infer<typeof OrderTimelineResponseSchema>;
+export type RecentOrderNotification = z.infer<typeof RecentOrderNotificationSchema>;
+export type RecentOrderNotificationsResponse = z.infer<typeof RecentOrderNotificationsResponseSchema>;
 export type OrderReplayFrame = z.infer<typeof OrderReplayFrameSchema>;
 export type OrderReplayResponse = z.infer<typeof OrderReplayResponseSchema>;
+export type OrderInvestigationResponse = z.infer<typeof OrderInvestigationResponseSchema>;
+export type OrderInvestigationStage = z.infer<typeof OrderInvestigationStageSchema>;
+export type OrderInvestigationEventCategory = z.infer<typeof OrderInvestigationEventCategorySchema>;
 export type PortfolioVerifyResponse = z.infer<typeof PortfolioVerifyResponseSchema>;
 export type WebSocketChannel = z.infer<typeof WebSocketChannelSchema>;
 export type WebSocketClientMessage = z.infer<typeof WebSocketClientMessageSchema>;

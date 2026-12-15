@@ -47,6 +47,21 @@ function renderSocket(queryClient = new QueryClient({ defaultOptions: { queries:
   return { ...view, queryClient };
 }
 
+function emitMessage(socket: MockWebSocket, data: unknown) {
+  act(() => socket.emit("message", new MessageEvent("message", { data: JSON.stringify(data) })));
+}
+
+function authenticateAndSubscribe(socket: MockWebSocket) {
+  act(() => socket.emit("open", new Event("open")));
+  expect(JSON.parse(socket.send.mock.calls[0]?.[0] as string)).toEqual({ type: "authenticate", token: "auth-token" });
+  emitMessage(socket, { type: "ready", userId: "90000000-0000-4000-8000-000000000010" });
+  expect(JSON.parse(socket.send.mock.calls[1]?.[0] as string)).toEqual({
+    type: "subscribe",
+    channels: ["quotes", "orders", "portfolio", "alerts"]
+  });
+  emitMessage(socket, { type: "subscribed", channels: ["quotes", "orders", "portfolio", "alerts"] });
+}
+
 const quote = {
   symbol: "ALFA",
   name: "Alfa Compute Systems",
@@ -69,18 +84,22 @@ afterEach(() => {
 });
 
 describe("useQuotesSocket", () => {
-  it("authenticates the URL and subscribes to the shared protocol after open", async () => {
+  it("sends the JWT in the first frame, then subscribes after server authentication", async () => {
     const { unmount } = renderSocket();
     await waitFor(() => expect(MockWebSocket.instances).toHaveLength(1));
     const socket = MockWebSocket.instances[0]!;
 
     expect(socket.url).toContain("ws://");
-    expect(socket.url).toContain("/ws?token=auth-token");
+    expect(new URL(socket.url).pathname).toBe("/ws");
+    expect(new URL(socket.url).search).toBe("");
     act(() => socket.emit("open", new Event("open")));
     expect(JSON.parse(socket.send.mock.calls[0]?.[0] as string)).toEqual({
-      type: "subscribe",
-      channels: ["quotes", "orders", "portfolio"]
+      type: "authenticate",
+      token: "auth-token"
     });
+    emitMessage(socket, { type: "ready", userId: "90000000-0000-4000-8000-000000000010" });
+    expect(JSON.parse(socket.send.mock.calls[1]?.[0] as string).type).toBe("subscribe");
+    emitMessage(socket, { type: "subscribed", channels: ["quotes", "orders", "portfolio", "alerts"] });
     expect(screen.getByText("Connection connected")).toBeTruthy();
     unmount();
     expect(socket.close).toHaveBeenCalledOnce();
@@ -94,9 +113,9 @@ describe("useQuotesSocket", () => {
     const { unmount } = renderSocket(queryClient);
     await waitFor(() => expect(MockWebSocket.instances).toHaveLength(1));
     const socket = MockWebSocket.instances[0]!;
-    act(() => socket.emit("open", new Event("open")));
+    authenticateAndSubscribe(socket);
 
-    act(() => socket.emit("message", new MessageEvent("message", { data: JSON.stringify({ type: "quote", data: quote }) })));
+    emitMessage(socket, { type: "quote", data: quote });
     expect(queryClient.getQueryData(["quotes"])).toEqual({ quotes: [quote] });
     expect(queryClient.getQueryData(["landing", "quotes"])).toEqual({ quotes: [quote] });
 
@@ -109,7 +128,7 @@ describe("useQuotesSocket", () => {
         payload: { symbol: "ALFA" }
       }
     };
-    act(() => socket.emit("message", new MessageEvent("message", { data: JSON.stringify(orderUpdate) })));
+    emitMessage(socket, orderUpdate);
     expect(screen.getByText("Recent events 1")).toBeTruthy();
 
     const portfolioUpdate = {
@@ -124,7 +143,7 @@ describe("useQuotesSocket", () => {
         feePaise: 0
       }
     };
-    act(() => socket.emit("message", new MessageEvent("message", { data: JSON.stringify(portfolioUpdate) })));
+    emitMessage(socket, portfolioUpdate);
     await waitFor(() => expect(invalidate).toHaveBeenCalledWith({ queryKey: ["portfolio", "performance"] }));
     expect(invalidate).toHaveBeenCalledWith({ queryKey: ["orders"] });
     expect(invalidate).toHaveBeenCalledWith({ queryKey: ["portfolio"] });
@@ -135,10 +154,12 @@ describe("useQuotesSocket", () => {
 
   it("surfaces malformed messages, reconnects after close, and cleans up on unmount", async () => {
     vi.useFakeTimers();
-    const { unmount } = renderSocket();
+    const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+    const invalidate = vi.spyOn(queryClient, "invalidateQueries").mockResolvedValue();
+    const { unmount } = renderSocket(queryClient);
     await act(async () => Promise.resolve());
     const firstSocket = MockWebSocket.instances[0]!;
-    act(() => firstSocket.emit("open", new Event("open")));
+    authenticateAndSubscribe(firstSocket);
     act(() => firstSocket.emit("message", new MessageEvent("message", { data: "not json" })));
     expect(screen.getByText("A live update could not be read. The connection remains active.")).toBeTruthy();
 
@@ -146,6 +167,9 @@ describe("useQuotesSocket", () => {
     act(() => vi.advanceTimersByTime(1_000));
     expect(MockWebSocket.instances).toHaveLength(2);
     const secondSocket = MockWebSocket.instances[1]!;
+    authenticateAndSubscribe(secondSocket);
+    expect(invalidate).toHaveBeenCalledWith({ queryKey: ["orders", "recent-events"] });
+    expect(invalidate).toHaveBeenCalledWith({ queryKey: ["portfolio"] });
     unmount();
     expect(secondSocket.close).toHaveBeenCalledOnce();
   });

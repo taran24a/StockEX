@@ -10,8 +10,8 @@ TradeWise is a paper-trading simulator. All balances and trades are virtual; it 
 ## Local setup
 
 ```powershell
-Copy-Item .env.server.example .env
-Copy-Item .env.client.example client/.env
+if (-not (Test-Path .env)) { Copy-Item .env.server.example .env }
+if (-not (Test-Path client/.env)) { Copy-Item .env.client.example client/.env }
 docker compose up --build -d
 npm install
 ```
@@ -31,7 +31,7 @@ New accounts receive **100,000,000 paise (₹1,000,000)** in virtual cash. Local
 
 ### Google sign-in
 
-Google sign-in is available on the login and registration pages after you configure a Google Identity Services **Web application client ID**. Set the same value as `GOOGLE_CLIENT_ID` in the root `.env` (API verification) and `VITE_GOOGLE_CLIENT_ID` in `client/.env` (Google button), then rebuild/restart the stack with `docker compose up --build -d`. For the Compose setup, the root `GOOGLE_CLIENT_ID` is passed to both services. Add `http://localhost:5173` to the authorized JavaScript origins in Google Cloud for local development. Apply the new database migration with `docker compose exec api node server/dist/db/migrate.js up`. Until a client ID is configured, the Google button is shown as setup-required and cannot be used.
+Google sign-in uses the backend OAuth 2.0 Authorization Code flow with OpenID Connect. Set `GOOGLE_CLIENT_ID`, `GOOGLE_CLIENT_SECRET`, and `GOOGLE_REDIRECT_URI` in the server environment only; do not put the secret in client configuration. The default local redirect is `http://localhost:3000/api/auth/google/callback`. In Google Cloud Console, create a **Web application** OAuth client, add the exact redirect URI under **Authorized redirect URIs**, and configure the consent screen and test users as needed. Apply migration 018 before enabling this flow because the backend stores only hashed, expiring, one-time callback handoffs in `google_oauth_handoffs`; this project change does not execute that migration. The flow uses state, nonce, PKCE and server-side ID-token verification. Existing accounts with the same email are not linked automatically; users must first sign in using their existing method. See [Google OAuth setup and lifecycle](./docs/google-oauth.md). Migration 018 is applied to the local `tradewise_test` database only; application startup does not run migrations. Live Google consent was not verified in the final project check.
 
 ### PostgreSQL password troubleshooting
 
@@ -63,6 +63,7 @@ The Bruno collection is in [bruno/TradeWise](./bruno/TradeWise). Open it in Brun
 `Dockerfile.server` builds the shared package and API/feed runtime; `Dockerfile.client` builds the React app and serves it with Nginx, including SPA and API/WebSocket proxying. `docker compose up --build` starts the full local stack. Migrations and seeding remain explicit commands above; verify the database target before applying them.
 
 The end-to-end smoke test is restricted to a database named `tradewise_test`. Prepare that dedicated database with migrations and seed data, then run:
+It temporarily changes the ALFA price and starts a market-maker worker. Run it only when those test-database mutations are acceptable.
 
 ```powershell
 $env:SMOKE_DATABASE_URL = "postgresql://<user>:<encoded-password>@localhost:5432/tradewise_test"
@@ -98,7 +99,7 @@ The protected `/app/league` workspace shows paginated standings. A server-side 6
 Administrators also see a read-only user directory in the dashboard, backed by this endpoint.
 The `/admin` workspace is restricted to administrator accounts and includes platform statistics, user role management, instrument CSV import with upload progress, filtered domain-event audit history, and controls to pause or resume the market-maker bot and price ticker.
 
-Authenticated endpoints require a bearer token in the `Authorization` header. Registration and login return a 12-hour token and its `expiresAt` timestamp. Logout is stateless: the client must discard its bearer token. Run `npm run seed` to create/update the local demo account (`demo@tradewise.dev` / `Demo@1234`) and admin account (`admin@tradewise.dev` / `Admin@1234`), each with a ₹10,00,000 virtual balance on first creation.
+Authenticated endpoints require a bearer token in the `Authorization` header. Registration and login return a 12-hour token and its `expiresAt` timestamp. Logout is stateless: the client must discard its bearer token. `npm run seed` creates local demo/admin accounts with development-only credentials and refuses to run when `NODE_ENV=production`.
 
 Requests and responses use Zod schemas exported from `shared/`. Order execution is a pure TypeScript matching function; PostgreSQL transactions lock and update the wallet/position together with the order and trade records. Paise values remain safe integers in application code and are stored as `NUMERIC(20,0)` in PostgreSQL.
 

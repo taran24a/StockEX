@@ -2,7 +2,10 @@ import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/re
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { AuthForm } from "./AuthForm";
 
-afterEach(cleanup);
+afterEach(() => {
+  cleanup();
+  vi.unstubAllEnvs();
+});
 
 describe("AuthForm", () => {
   it("submits validated login details", async () => {
@@ -19,6 +22,15 @@ describe("AuthForm", () => {
       password: "a-strong-password"
     }));
     expect(onRegister).not.toHaveBeenCalled();
+  });
+
+  it.each(["login", "register"] as const)("offers the server OAuth flow on the %s form", (mode) => {
+    const onGoogleSignIn = vi.fn();
+    render(<AuthForm initialMode={mode} onLogin={vi.fn()} onRegister={vi.fn()} onGoogleSignIn={onGoogleSignIn} />);
+
+    fireEvent.click(screen.getByRole("button", { name: "Continue with Google" }));
+
+    expect(onGoogleSignIn).toHaveBeenCalledTimes(1);
   });
 
   it("shows loading status and disables the submit action while login is in flight", async () => {
@@ -91,6 +103,13 @@ describe("AuthForm", () => {
     expect((screen.getByLabelText("Email") as HTMLInputElement).value.length).toBeGreaterThan(0);
     expect((screen.getByLabelText("Password") as HTMLInputElement).value.length).toBeGreaterThan(0);
     expect(onLogin).not.toHaveBeenCalled();
+  });
+
+  it("hides seeded demo credentials outside development builds", () => {
+    vi.stubEnv("DEV", false);
+    render(<AuthForm onLogin={vi.fn()} onRegister={vi.fn()} />);
+
+    expect(screen.queryByRole("button", { name: "Try demo account" })).toBeNull();
   });
 
   it("offers strength guidance during registration without blocking the schema-valid password", () => {

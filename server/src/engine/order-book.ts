@@ -1,3 +1,5 @@
+import { OrderStatusTransitions } from "@tradewise/shared";
+
 export type OrderSide = "buy" | "sell";
 export type OrderType = "market" | "limit";
 export type OrderStatus = "pending" | "open" | "partially_filled" | "filled" | "cancelled" | "rejected";
@@ -31,14 +33,9 @@ export interface MatchResult {
   orders: OrderState[];
 }
 
-const allowedTransitions: Readonly<Record<OrderStatus, readonly OrderStatus[]>> = {
-  pending: ["open", "cancelled", "rejected"],
-  open: ["partially_filled", "filled", "cancelled", "rejected"],
-  partially_filled: ["filled", "cancelled", "rejected"],
-  filled: ["rejected"],
-  cancelled: ["rejected"],
-  rejected: []
-};
+// Single source of truth shared with the API contract: filled, cancelled and rejected are terminal,
+// and an order that has traded can no longer be rejected.
+const allowedTransitions: Readonly<Record<OrderStatus, readonly OrderStatus[]>> = OrderStatusTransitions;
 
 export class InvalidOrderTransitionError extends Error {
   constructor(from: OrderStatus, to: OrderStatus) {
@@ -200,6 +197,9 @@ export class OrderBook {
     state.remainingQuantity = order.quantity - filledQuantity;
     transitionOrderStatus(state, "open");
     if (status === "partially_filled") {
+      if (filledQuantity === 0) {
+        throw new OrderBookError("A partially filled order must have a filled quantity");
+      }
       transitionOrderStatus(state, "partially_filled");
     } else if (filledQuantity !== 0) {
       throw new OrderBookError("An open order cannot already have a filled quantity");
